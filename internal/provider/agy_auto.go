@@ -380,6 +380,19 @@ func switchAgyWhenFree(ctx context.Context, from, to string) (string, bool, erro
 		agyPending.from, agyPending.to, agyPending.said, agyPending.running = from, to, true, *busy
 		return "", true, nil
 	}
+	var turn *AgyTurnError
+	if errors.As(err, &turn) {
+		// a turn under way is no running agy to quit: the switch waits as
+		// it does for one, and is looked at again every agyWaitEvery
+		// (plugins#1762)
+		agyPending.Lock()
+		defer agyPending.Unlock()
+		if !agyPending.said || !strings.EqualFold(agyPending.to, to) {
+			log.Printf("agy: %s has used its allowance; the switch to %s is put off while agy or the Antigravity app is in the middle of a turn", from, to)
+		}
+		agyPending.from, agyPending.to, agyPending.said, agyPending.running = from, to, true, AgyRunning{}
+		return "", true, nil
+	}
 	agyPending.Lock()
 	agyPending.from, agyPending.to, agyPending.said, agyPending.running = "", "", false, AgyRunning{}
 	agyPending.Unlock()

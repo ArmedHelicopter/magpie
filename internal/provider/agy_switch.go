@@ -173,12 +173,28 @@ func agyTurnUnderWay(homes ...string) string {
 					continue
 				}
 				if fi, err := e.Info(); err == nil && fi.ModTime().After(since) {
+					// a .db-wal of size 0 is one SQLite truncated on close:
+					// it holds no pending write, so it is no turn under way
+					// (plugins#1762)
+					if strings.HasSuffix(n, ".db-wal") && fi.Size() == 0 {
+						continue
+					}
 					return filepath.Join(dir, n)
 				}
 			}
 		}
 	}
 	return ""
+}
+
+// AgyTurnError is a switch refused because agy or the Antigravity app is
+// in the middle of a turn (agyTurnUnderWay): an automatic switch holds
+// back on it, as it does on a running agy, until the turn is over
+// (plugins#1762). Its text is what the CLI and the GUI say.
+type AgyTurnError struct{}
+
+func (e *AgyTurnError) Error() string {
+	return "agy or the Antigravity app is in the middle of a turn; switch once it has finished"
 }
 
 // agyBackupPath keeps what the keyring held before magpie last switched
@@ -415,8 +431,8 @@ func switchAgyLogin(pp plugin.Provider, user string) error {
 			return fmt.Errorf("agy's sign-in in %s isn't one magpie can read; nothing was changed", kr.Where())
 		}
 	}
-	if f := agyTurnUnderWay(home); f != "" {
-		return errors.New("agy or the Antigravity app is in the middle of a turn; switch once it has finished")
+	if agyTurnUnderWay(home) != "" {
+		return &AgyTurnError{}
 	}
 	// one running keeps its account and writes it back over the switch
 	lc, lcancel := context.WithTimeout(context.Background(), 20*time.Second)

@@ -284,13 +284,30 @@ func pluginLogins(pp plugin.Provider) []pluginLogin {
 		}
 		loginsMu.Unlock()
 	}
+	auths := plugin.Auths(pp.ID)
 	var out []pluginLogin
 	for _, l := range sideLogins(agent, "", func(l savedLogin) bool { _, ok := byKey[l.Home]; return ok && l.Hidden == "" }) {
 		l.Lapsed = l.saved.Lapsed // a refused sign-in shows on the account
 		l.Own = own[l.saved.Home]
+		// the plan the plugin keeps for the account (metadata.plan, agy's
+		// own answer), where a usage read is withheld (usageWithheld) or
+		// told no plan: one a newer usage read set still stands over it,
+		// as keepPluginPlan writes it
+		if plan := pluginAuthPlan(auths, l.saved.Home); plan != "" && plan != l.Plan {
+			l.Plan = plan
+		}
 		out = append(out, pluginLogin{l, byKey[l.saved.Home]})
 	}
 	return out
+}
+
+// pluginAuthPlan is the plan an account's sign-in keeps as metadata.plan,
+// "" for none: the plugin wrote what the account's plan is, from the
+// agent's own answer (plugins#1762). A usage read's plan still wins when
+// it is newer (keepPluginPlan).
+func pluginAuthPlan(auths map[string]map[string]any, key string) string {
+	md, _ := auths[key]["metadata"].(map[string]any)
+	return str(md["plan"])
 }
 
 func pluginSide(pp plugin.Provider) []sideLogin {
