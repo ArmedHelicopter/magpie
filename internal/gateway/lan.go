@@ -167,7 +167,7 @@ func OnNetwork() bool {
 
 // remoteKeyed: requests from another machine are answered, with an enabled
 // gateway key — while the gateway is shared, or listens on the network.
-func remoteKeyed() bool { return settings.Load().LAN || OnNetwork() }
+func remoteKeyed() bool { return settings.Shared().LAN || OnNetwork() }
 
 // PublicHost is PublicURL's host, "" when it isn't set.
 func PublicHost() string {
@@ -517,7 +517,9 @@ func (s *Server) Relisten() error {
 	// where it listens now is what a command in another shell is told
 	defer func() { recordListening(s.ln.Addr()) }()
 	to := listenAddr()
-	if s.ln.Addr().String() == to {
+	// 0.0.0.0 reads back as [::]: by string it was never the same, and
+	// every look closed and opened the socket again
+	if listensAt(s.ln.Addr(), to) {
 		return nil
 	}
 	was := s.ln.Addr().String()
@@ -620,7 +622,7 @@ func lanGuard(next http.Handler) http.Handler {
 		// opened before the key it asks for is typed; its data isn't
 		// magpie's CA, too: public, and fetched before the computer
 		// asking trusts magpie's https:// (https.go)
-		if remote && (keyPageOpen(r) || caFileOpen(r)) {
+		if remote && (keyPageOpen(r) || caFileOpen(r) || chatPageOpen(r)) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -635,6 +637,13 @@ func lanGuard(next http.Handler) http.Handler {
 		// and no key (imageTokenAsked); the handler judges the token, and
 		// refuses one that opens nothing as a request without a key
 		if remote && imageTokenAsked(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// so does an artifact's page an agent on another computer was
+		// given the address of: its id opens it, read-only, without its
+		// store (artifactPageAsked)
+		if remote && artifactPageAsked(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -836,6 +845,7 @@ func identifyCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool
 		// the names the key gives models, before any route reads one
 		r = aliasRequest(r, who)
 	}
+	r = keepCodexListAuth(r, ok)
 	r.Header = r.Header.Clone()
 	r.Header.Set("Authorization", "Bearer "+Token)
 	for _, h := range []string{"x-api-key", "x-goog-api-key"} {
@@ -880,6 +890,10 @@ func appendUsage(r *http.Request, rec usage.Record) {
 		// a request an MCP tool call made: its row names the model (mcpUse)
 		mcpUseOf(r.Context()).used(rec.Provider, rec.Model)
 	}
+	// a relay check reads its calls' rows (relay_check.go)
+	tapUsage(r, rec)
+	// the session's round average on the Sessions page (session_speed.go)
+	sessionPace(r, rec)
 	budget.Append(rec)
 }
 

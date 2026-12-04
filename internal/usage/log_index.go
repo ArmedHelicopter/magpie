@@ -55,7 +55,7 @@ type logSnapshot struct {
 	// probes are the requests magpie sent on its own (SourceProbe), kept
 	// out of blocks: every reader of those counts what it reads, and the
 	// request log alone lists these (queryPage)
-	probes []probeRow
+	probes []*rowChunk
 	// hosts are the providers by the host their calls went to, as the log
 	// recorded them: "" for a host two providers were on. A probe made
 	// while a provider was being added, under its host, is that
@@ -162,7 +162,7 @@ func readLogSnapshot() *logSnapshot {
 		next.off, next.first, next.firstOwn = old.off, old.first, old.firstOwn
 		next.blocks = slices.Clone(old.blocks)
 		next.keyProviders = maps.Clone(old.keyProviders)
-		next.probes = slices.Clip(old.probes) // appended to, never written in
+		next.probes = slices.Clone(old.probes) // the last reopened as a copy (probeRows.add)
 		next.hosts = maps.Clone(old.hosts)
 		next.full = old.full
 	} else if old == nil {
@@ -172,9 +172,9 @@ func readLogSnapshot() *logSnapshot {
 			next.off, next.first, next.firstOwn = d.full.off, d.full.first, d.full.firstOwn
 			next.blocks, next.probes = d.blocks, d.probes
 			next.keyProviders, next.hosts = maps.Clone(d.full.keyProviders), maps.Clone(d.full.hosts)
-			logDiskKept(path, d.full.n)
+			logDiskKept(path, d.full.off)
 			if logDiskLoaded != nil {
-				logDiskLoaded(d.full.n)
+				logDiskLoaded(d.full.n + d.full.probes)
 			}
 		}
 	}
@@ -196,6 +196,7 @@ func readLogSnapshot() *logSnapshot {
 		return kept()
 	}
 	var tail *rowChunk
+	probes := probeRows{blocks: next.probes}
 	routes := routeRows{}
 	if n := len(next.blocks); n > 0 && next.blocks[n-1].Count < logBlockRows {
 		tail = next.blocks[n-1].writable()
@@ -204,22 +205,43 @@ func readLogSnapshot() *logSnapshot {
 			routes.seen(tail, i)
 		}
 	}
+	// full marks where the full blocks end: every gateway row up to here
+	// is in a full block, and every probe in a full probe block or in the
+	// probe tail after them
+	full := func() {
+		n := 0
+		for n < len(probes.blocks) && probes.blocks[n].Count == logBlockRows {
+			n++
+		}
+		next.full = logFull{n: len(next.blocks), probes: n, off: next.off, hash: fmt.Sprintf("%x", sum.Sum(nil)), digest: marshalLogHash(sum),
+			first: next.first, firstOwn: next.firstOwn, keyProviders: maps.Clone(next.keyProviders), hosts: maps.Clone(next.hosts)}
+	}
 	rd := bufio.NewReaderSize(io.LimitReader(f, info.Size()-next.off), 64<<10)
+	// one record and the reader's own buffer for every line: a Record a
+	// line, which Unmarshal's pointer puts on the heap, and a copy of each
+	// line were ~42 MB of a real log's first read (#2278)
+	var r Record
+	var long []byte
 	for next.off < info.Size() {
-		b, e := rd.ReadBytes('\n')
+		var b []byte
+		var e error
+		b, long, e = readLine(rd, long)
 		if e != nil {
 			break
 		} // a partial final line is read again after it completes
 		next.off += int64(len(b))
 		sum.Write(b)
-		var r Record
+		r = Record{}
 		if json.Unmarshal(b, &r) != nil {
 			continue
 		}
 		next.sawHost(r)
 		if r.IsProbe() {
 			if !quietProbe(r) { // a model list answered is no row (ferock)
-				next.probes = append(next.probes, probeRow{r, next.off})
+				probes.add(r, next.off)
+				if probes.tail == nil && tail == nil {
+					full() // a probe block filled, with no gateway row after the full blocks
+				}
 			}
 			continue
 		}
@@ -242,13 +264,13 @@ func readLogSnapshot() *logSnapshot {
 			next.blocks = append(next.blocks, tail.freeze())
 			tail = nil
 			clear(routes)
-			next.full = logFull{n: len(next.blocks), off: next.off, hash: fmt.Sprintf("%x", sum.Sum(nil)), digest: marshalLogHash(sum),
-				first: next.first, firstOwn: next.firstOwn, keyProviders: maps.Clone(next.keyProviders), hosts: maps.Clone(next.hosts)}
+			full()
 		}
 	}
 	if tail != nil {
 		next.blocks = append(next.blocks, tail.freeze())
 	}
+	next.probes = probes.done()
 	next.hash, next.digest = fmt.Sprintf("%x", sum.Sum(nil)), marshalLogHash(sum)
 	// A rewrite during the read must not give old blocks the new content's
 	// hash. A read inside the stamp's tick is checked when it settles
@@ -275,6 +297,22 @@ func readLogSnapshot() *logSnapshot {
 	logIndex.snapshot = next
 	logDiskWrite(next)
 	return next
+}
+
+// readLine is rd's next line, '\n' included, in rd's own buffer, valid
+// until the next read; a line longer than the buffer is gathered in long,
+// which is handed back to be used again.
+func readLine(rd *bufio.Reader, long []byte) (line, kept []byte, err error) {
+	b, err := rd.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		return b, long, err
+	}
+	long = append(long[:0], b...)
+	for err == bufio.ErrBufferFull {
+		b, err = rd.ReadSlice('\n')
+		long = append(long, b...)
+	}
+	return long, long, err
 }
 
 // routeRows are the rows of the block being written, by their route: where

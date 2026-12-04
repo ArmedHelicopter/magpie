@@ -81,6 +81,14 @@ var claudeOwnEnv = append([]string{
 // comes before it.
 const claudeAutoModeEnv = "CLAUDE_CODE_AUTO_MODE_MODEL"
 
+// claudeAdvisorEnv turns Claude Code's advisor (/advisor, settings.json's
+// advisorModel) on for any model (2.1.316): without it, Claude Code sends
+// the advisor only for Anthropic's own models by their public names, and
+// a model on magpie gets none. The advisor field writes it, and magpie's
+// gateway runs the advisor for a model whose upstream can't
+// (internal/gateway/advisor_serve.go).
+const claudeAdvisorEnv = "CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL"
+
 // claudeNoClassifier are the Claude models Claude Code 2.1.303 won't run
 // its classifier on from claudeAutoModeEnv ("the API's safeguards refuse
 // the classifier's escalated check on it"): it warns and takes its own
@@ -130,40 +138,135 @@ var claudeShellEnv = func(k string) string {
 // the variable is the one it goes by. A project's .claude/settings.json is
 // not looked at: magpie doesn't know which folders Claude Code runs in.
 func claudeCloud(at place, path string) string {
-	managed := claudeManaged()
-	if at.sys != nil {
-		managed = at.sys("/etc/claude-code/managed-settings.json")
-	}
-	dir := filepath.Dir(path)
-	global := filepath.Join(dir, ".claude.json")
-	if dir == at.join(".claude") {
-		global = at.join(".claude.json")
-	}
+	_, why := claudeCloudAt(at, path)
+	return why
+}
+
+// claudeCloudAt is claudeCloud with the file the switch is set in, as
+// given ("" for the shell): one in path itself is what connecting Claude
+// Code takes out (dropClouds), so Check's, and one elsewhere Outside's.
+func claudeCloudAt(at place, path string) (string, string) {
 	for _, k := range agentenv.ClaudeProviders {
-		set := false
-		for _, f := range []string{managed, path, global} {
-			v, has := edit.GetJSON(f, "env."+k)
-			if !has {
-				continue
-			}
-			if claudeSwitchOn(v) {
-				return noticeClaudeCloudFile.say("file", at.native(f), "var", k, "cloud", claudeClouds[k])
-			}
-			set = true
-			break
+		v, f, set := claudeEnvAt(at, path, k)
+		if set && claudeSwitchOn(v) {
+			return f, noticeClaudeCloudFile.say("file", at.native(f), "var", k, "cloud", claudeClouds[k])
 		}
 		// a distro's environment magpie can't read
 		if !set && at.spell == nil && claudeSwitchOn(claudeShellEnv(k)) {
-			return noticeClaudeCloudShell.say("var", k, "cloud", claudeClouds[k])
+			return "", noticeClaudeCloudShell.say("var", k, "cloud", claudeClouds[k])
 		}
 	}
-	return ""
+	return "", ""
+}
+
+// claudeEnvAt is the value of the variable k that the Claude Code whose
+// settings.json is at path goes by from its settings files, and the file
+// it is set in, as given: Claude Code puts the env of .claude.json, then
+// of the user's settings, then of an administrator's managed settings over
+// the environment it was started in, so the first of managed, path and
+// .claude.json that has k is the one. set is false when none has it (or
+// can be read), and the environment it was started in decides.
+func claudeEnvAt(at place, path, k string) (v, file string, set bool) {
+	for _, f := range []string{claudeManagedAt(at), path, claudeGlobal(at, filepath.Dir(path))} {
+		if v, has := edit.GetJSON(f, "env."+k); has {
+			return v, f, true
+		}
+	}
+	return "", "", false
+}
+
+// claudeManagedAt is the managed settings file (an administrator's) of
+// the Claude Code at at, which wins over every other settings file and a
+// --settings flag.
+func claudeManagedAt(at place) string {
+	if at.sys != nil {
+		return at.sys("/etc/claude-code/managed-settings.json")
+	}
+	return claudeManaged()
+}
+
+// claudeBaseURLIn says which of files, given in Claude Code's precedence
+// (managed, then settings.json, then .claude.json), is the first to name
+// an ANTHROPIC_BASE_URL, when that one isn't the gateway: the file as
+// given and the URL, both "" when the first that names one is magpie's or
+// none does. Claude Code puts the env of .claude.json, then the user's
+// settings, then managed settings over the environment it was started in
+// (claudeCloud), so an outer tool's env (T3 Code's instance env) loses to
+// them. A base URL that reaches magpie another way (a reverse proxy,
+// reachesMagpie) is magpie's. The shell isn't read: an outer tool's env
+// overwrites a base URL exported there, so only these files win over it.
+func claudeBaseURLIn(at place, files ...string) (string, string) {
+	for _, f := range files {
+		v, has := edit.GetJSON(f, "env.ANTHROPIC_BASE_URL")
+		if !has {
+			continue
+		}
+		if v = strings.TrimSpace(v); v == "" {
+			continue
+		}
+		if v == at.gw() || reachesMagpie(v, at.gw()) {
+			return "", ""
+		}
+		return f, v
+	}
+	return "", ""
+}
+
+// claudeGlobal is the global config of the Claude Code whose folder is dir
+// (its .claude.json), where Claude Code 2.1.316 reads it: a .config.json in
+// the folder that isn't empty, left by an older Claude Code, else
+// .claude.json in $CLAUDE_CONFIG_DIR, else in the home folder.
+func claudeGlobal(at place, dir string) string {
+	if fi, err := os.Stat(filepath.Join(dir, ".config.json")); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+		return filepath.Join(dir, ".config.json")
+	}
+	if dir == at.join(".claude") && (at.dir != "" || at.getenv("CLAUDE_CONFIG_DIR") == "") {
+		return at.join(".claude.json")
+	}
+	return filepath.Join(dir, ".claude.json")
+}
+
+// claudeOnboardMark is what Claude Code keeps in its global config once
+// its first run is done: until then each start opens on the theme picker,
+// then, signed in nowhere, the choice of a sign-in (KoiLx0 on X: Claude
+// Code through magpie still asked for both on a computer it hadn't run on).
+const claudeOnboardMark = "hasCompletedOnboarding"
+
+// claudeOnboard marks Claude Code's first run done in its global config at
+// file, where it isn't marked either way; true when it wrote the mark. A
+// file it can't read or parse is left alone, as is every other key in it.
+func claudeOnboard(file string) bool {
+	if _, has := edit.GetJSON(file, claudeOnboardMark); has {
+		return false
+	}
+	// SetJSON writes nothing to a file it can't read or parse
+	return edit.SetJSON(file, edit.KV{Path: claudeOnboardMark, Value: true}) == nil
+}
+
+// claudeUnonboard takes out the mark claudeOnboard wrote, back to Claude
+// Code as installed, whose first run then signs it in to Anthropic; kept
+// once Claude Code has a sign-in or ran its own first run there since.
+func claudeUnonboard(file string) {
+	v, has := edit.GetJSON(file, claudeOnboardMark)
+	if !has || v != "true" {
+		return
+	}
+	for _, k := range []string{"oauthAccount", "lastOnboardingVersion"} {
+		if _, own := edit.GetJSON(file, k); own {
+			return
+		}
+	}
+	_ = edit.DelJSON(file, claudeOnboardMark)
 }
 
 // claudeTiers are the aliases Claude Code resolves (/model opus, a
 // subagent's "model: haiku", …), each of which can have a model of its own.
 // A tier that has none follows the main model.
 var claudeTiers = []string{"opus", "sonnet", "haiku", "fable"}
+
+// ClaudeTier reports whether v is one of Claude Code's aliases
+// (claudeTiers), as a subagent's file names its model.
+func ClaudeTier(v string) bool { return slices.Contains(claudeTiers, v) }
 
 // claudeEfforts are the levels Claude Code starts with: settings.json
 // keeps the first four, max is claudeEffortEnv.
@@ -275,6 +378,16 @@ const claudeContextEnv = "CLAUDE_CODE_MAX_CONTEXT_TOKENS"
 // model, which Anthropic runs to its whole window.
 const claudeCompactEnv = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 
+// claudeCompactPctEnv is the percent of its auto-compact window at which
+// Claude Code compacts (2.1.327's autocompact threshold: floor(window ×
+// pct / 100), never past the window less 13K, its default; 1 to 100, any
+// other value ignored). magpie writes the percent the user picked for
+// Claude Code (settings.AgentCompactPcts; moooyo on Discord), and leaves
+// one the user set themselves. 2.1.332 reads it only while the window has a
+// source other than "auto": magpie's models ("unknown-model") or a window
+// set anywhere; an Anthropic model with none compacts at the API's limit.
+const claudeCompactPctEnv = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
+
 // claudeOutputEnv is the longest reply Claude Code asks a model for. One it
 // doesn't know (any but Claude's own names) it asks for 32000 at most
 // (claudeUnknownOutput), whatever the model can write, so a model that
@@ -322,8 +435,12 @@ const claudeReviewEnv = "CLAUDE_CODE_AUTO_MODE_SERVER"
 // (cybercaius on Discord). 2.1.304 and later turn it on there themselves;
 // "true" also keeps it on in a conversation begun without it, which
 // Claude Code otherwise holds off until it is compacted. The gateway
-// carries deferred tools to every upstream (#2660, anthropic_shapes.go).
-// One the user set is theirs.
+// carries deferred tools to Anthropic upstreams and loads them in place on
+// a Responses upstream that takes it (#2660); elsewhere a loaded tool is
+// declared from its load on (a load changes the tools, so an OpenAI-style
+// prompt cache starts again there). It never turns them away: Claude Code
+// would keep tool search off for that conversation (lightwlh on X).
+// One the user set is theirs: false keeps every tool declared and the cache.
 const claudeSearchEnv = "ENABLE_TOOL_SEARCH"
 
 // Claude Code 2.1.295's Explore inherit cap can replace Desktop's
@@ -360,7 +477,7 @@ func claudeReviewed(catalogs []string, models ...string) bool {
 	find := provider.GroupFinder()
 	for _, e := range entries {
 		if e.Group == "" {
-			if !answered(e.Provider, e.Model) {
+			if !answered(*e.Provider, e.Model) {
 				return false
 			}
 			continue
@@ -638,7 +755,19 @@ func tierEfforts(model string) []string {
 	return claudeEffortsFor(model)
 }
 
-func claude(home string) *Agent { return claudeIn(here(home)) }
+// claude is Claude Code on this machine. Cindy's bundled copy runs with
+// the user's ~/.claude and ~/.claude.json and makes them on its first run,
+// so with only that copy here they are Cindy's, no Claude Code to list
+// (otherCopy, T_t__biu on X, #7872); its row in the Library stays, as
+// Cindy's copy reads CLAUDE.md, the MCP servers in ~/.claude.json and the
+// skills as Claude Code does (shared, sharedApp).
+func claude(home string) *Agent {
+	a := claudeIn(here(home))
+	a.otherCopy = func() bool { return claudeOnlyCindys(a, home) }
+	a.shared = a.Name
+	a.sharedApp = cindyClaudeHere
+	return a
+}
 
 // claudeRouted says the Claude Code at a place, its settings.json at path,
 // sends its requests to magpie's gateway: its ANTHROPIC_BASE_URL is the
@@ -680,8 +809,18 @@ func claudeIn(at place) *Agent {
 	// answered (#1985, claudeProxied), which a pick keeps (gwAt)
 	routed := func() bool { return claudeRouted(at, path) }
 	gwAt := func() string {
-		if u := env("ANTHROPIC_BASE_URL"); claudeProxied(at, path, u) {
+		u := env("ANTHROPIC_BASE_URL")
+		if claudeProxied(at, path, u) {
 			return u
+		}
+		// behind billion-context's lane (its plugin's …/bili/<upstream>):
+		// the gateway takes the upstream's place, so Claude Code goes
+		// through bili to magpie whether bili or magpie came first, and
+		// after the gateway's port moved (XueYukii on X, #7846). What it
+		// forwarded to before is stashed with the user's endpoint and
+		// comes back behind the lane on Disconnect.
+		if p, _, ok := biliLane(u); ok {
+			return p + at.gw()
 		}
 		return at.gw()
 	}
@@ -726,6 +865,26 @@ func claudeIn(at place) *Agent {
 		u := env("ANTHROPIC_BASE_URL")
 		return has && tok == "" && st[loginKey] == "claudeai" && u != "" && u == st[wroteAt]
 	}
+	// Claude Code's first run, marked done where magpie wires its key in,
+	// so it starts straight into a session (claudeOnboard); claude-magpie's
+	// launch folder is no config folder of Claude Code's. The stash says
+	// magpie wrote the mark, for Unwire to take it out again.
+	onboardKey := at.key("claude.onboarded")
+	onboard := func() {
+		if at.id == ClaudeLaunchID || wiredKey() == "" {
+			return
+		}
+		if claudeOnboard(claudeGlobal(at, filepath.Dir(path))) {
+			stash(map[string]string{onboardKey: "1"})
+		}
+	}
+	unonboard := func() {
+		if stashShared()[onboardKey] == "" {
+			return
+		}
+		claudeUnonboard(claudeGlobal(at, filepath.Dir(path)))
+		forget(onboardKey)
+	}
 	// a tier (or the subagents, "subagent") the user gave a model of their
 	// own, though it is the one it would follow: it stays when the main
 	// model changes
@@ -738,6 +897,14 @@ func claudeIn(at place) *Agent {
 	autoOurs := func() bool {
 		v := rawEnv(claudeAutoModeEnv)
 		return v != "" && (v == stashShared()[autoKey] || isMagpie(env(claudeAutoModeEnv)))
+	}
+	// the advisor's switch as magpie wrote it (the advisor field), which
+	// goes when the advisor does or magpie steps out; one the user wrote
+	// is theirs
+	advisorKey := at.key("claude.advisor_env")
+	advisorOurs := func() bool {
+		v := rawEnv(claudeAdvisorEnv)
+		return v != "" && v == stashShared()[advisorKey]
 	}
 	// set once magpie has taken what the env said about each tier's model
 	// from before it routed Claude Code (claudeAbout): what is there after
@@ -800,7 +967,8 @@ func claudeIn(at place) *Agent {
 	// picked since stands for another model, or none of magpie's
 	wroteAlias := func() bool {
 		m, _ := edit.GetJSON(path, "model")
-		if at.id != "" || !contains(claudeTiers, strings.TrimSuffix(m, "[1m]")) {
+		alias := strings.TrimSuffix(m, "[1m]")
+		if at.id != "" || (!contains(claudeTiers, alias) && claudeVersionedTierAlias(alias) == "") {
 			return false
 		}
 		was := strings.TrimSuffix(stashShared()[mainKey], "[1m]")
@@ -966,6 +1134,40 @@ func claudeIn(at place) *Agent {
 		}
 		return nil
 	}
+	// the compaction percent magpie last wrote, kept apart from the
+	// user's own in the same way
+	pctKey := at.key("claude.compact_pct")
+	pctOurs := func() bool {
+		cur := env(claudeCompactPctEnv)
+		return cur != "" && cur == stashShared()[pctKey]
+	}
+	dropPct := func() error {
+		defer forget(pctKey)
+		if pctOurs() {
+			return edit.DelJSON(path, "env."+claudeCompactPctEnv)
+		}
+		return nil
+	}
+	// writePct has Claude Code compact at the percent of its window the
+	// user picked for it (settings.AgentCompactPcts), whatever the
+	// window: magpie's, the user's own autoCompactWindow, or the model's
+	// whole one. None picked, Claude Code compacts where it does itself.
+	writePct := func() error {
+		if env(claudeCompactPctEnv) != "" && !pctOurs() {
+			forget(pctKey)
+			return nil
+		}
+		p := settings.Load().CompactPercent("claude")
+		if p == 0 || p == 100 {
+			return dropPct()
+		}
+		v := strconv.Itoa(p)
+		stash(map[string]string{pctKey: v})
+		if env(claudeCompactPctEnv) == v {
+			return nil
+		}
+		return edit.SetJSON(path, edit.KV{Path: "env." + claudeCompactPctEnv, Value: v})
+	}
 	// budgeted is set by writeWindow, which runs before writeCompact,
 	// while each model has its own window under modelSettings (claudePlan):
 	// the variable would take precedence over them, so it goes
@@ -1006,7 +1208,9 @@ func claudeIn(at place) *Agent {
 		if n == 0 {
 			return dropCompact()
 		}
-		w := strconv.Itoa(n)
+		// Claude Code takes a positive variable within 100000 to 1000000
+		// (claudeCompactCap), and so it is written
+		w := strconv.Itoa(claudeCompactCap(n))
 		stash(map[string]string{compactKey: w})
 		if long {
 			stash(map[string]string{compactLongKey: "1"})
@@ -1067,15 +1271,26 @@ func claudeIn(at place) *Agent {
 			return env(claudeCustomOptionEnv) != "" || at.spell == nil && claudeShellEnv(claudeCustomOptionEnv) != ""
 		}
 		replace := provider.OwnModelsHidden("claude") || claudeNarrowed() && !ownOption()
-		var onTier []string
+		// With the lineup replaced, each tier a model is on gets a row of
+		// its own, its model the tier's word, as the lineup's tier rows
+		// are: without one, "sonnet" named no row, and an app that runs
+		// Claude Code with "sonnet" and matches it against /model's rows by
+		// name (claude-agent-acp's resolveModelPreference, AWS Quick) took
+		// "Claude Sonnet 5.5", the real Claude model, while the user had
+		// put Sonnet on DeepSeek in magpie (LBaoheng24070 on X). The row
+		// stands for the tier's model, whose own row goes, as Claude Code
+		// leaves out a row naming a tier's model beside its lineup.
+		var onTier, tierWords []string
 		for _, t := range claudeTiers {
-			if replace {
-				break
+			v := env(tierEnv(t))
+			if v == "" {
+				continue
 			}
-			if v := env(tierEnv(t)); v != "" {
-				if _, e := tierAt(v); e != "" {
-					onTier = append(onTier, v)
-				}
+			if replace {
+				onTier = append(onTier, v)
+				tierWords = append(tierWords, t)
+			} else if _, e := tierAt(v); e != "" {
+				onTier = append(onTier, v)
 			}
 		}
 		// each row's label is the model's name as every agent's list calls
@@ -1085,11 +1300,9 @@ func claudeIn(at place) *Agent {
 		// provider the label already says is left "via magpie".
 		labels := listLabels("claude")
 		rows := []any{}
-		for _, o := range viaMagpieShared("claude", "") {
-			if slices.ContainsFunc(onTier, func(v string) bool { return claudeSameModel(v, o.Value) }) {
-				continue
-			}
-			label, note := cmp.Or(labels[o.Ref], o.Label, o.Value), o.Note
+		// named is the label and description of o's row
+		named := func(o Option) (label, note string) {
+			label, note = cmp.Or(labels[o.Ref], o.Label, o.Value), o.Note
 			// a subscription's note is its account alone, so a label left
 			// without its provider (Off, or a name the user gave) named
 			// neither in /model; the provider goes before the account then,
@@ -1102,6 +1315,26 @@ func claudeIn(at place) *Agent {
 					note = o.Group + " · " + note
 				}
 			}
+			return label, note
+		}
+		sameAs := func(v string, o Option) bool {
+			return claudeSameModel(v, o.Value) || claudeSameModel(v, spell(o.Value))
+		}
+		via := viaMagpieShared(at.list("claude"), "")
+		// a tier's row is named as its model's would be, the tier first
+		for _, t := range tierWords {
+			v := env(tierEnv(t))
+			label, note := v, "via magpie"
+			if i := slices.IndexFunc(via, func(o Option) bool { return sameAs(v, o) }); i >= 0 {
+				label, note = named(via[i])
+			}
+			rows = append(rows, map[string]any{"model": t, "label": label, "description": strings.ToUpper(t[:1]) + t[1:] + " · " + note})
+		}
+		for _, o := range via {
+			if slices.ContainsFunc(onTier, func(v string) bool { return sameAs(v, o) }) {
+				continue
+			}
+			label, note := named(o)
 			rows = append(rows, map[string]any{"model": spell(mark1M(o.Value)), "label": label, "description": note})
 		}
 		if len(rows) == 0 {
@@ -1132,7 +1365,7 @@ func claudeIn(at place) *Agent {
 		}
 		mark1M := claude1M()
 		var refs []string
-		for _, o := range viaMagpieShared("claude", "") {
+		for _, o := range viaMagpieShared(at.list("claude"), "") {
 			refs = append(refs, mark1M(o.Value))
 		}
 		return refs
@@ -1149,6 +1382,11 @@ func claudeIn(at place) *Agent {
 		// tells (young02036 on Discord: 500K group at "/ 200k" in WSL)
 		if at.sys != nil {
 			return desktopWiredAny(desktopSetsHere())
+		}
+		// the isolated Desktop's Code tab on a folder of its own (#6459):
+		// that folder's Claude Code, and ~/.claude's no more
+		if d := desktopCodeDir(at.home); d != "" {
+			return at.dir != "" && filepath.Clean(at.dir) == filepath.Clean(d) && desktopWiredAny(desktopSets(desktopdir.OS, at.home, os.Getenv))
 		}
 		return at.id == "" && desktopWiredAny(desktopSets(desktopdir.OS, at.home, os.Getenv))
 	}
@@ -1279,7 +1517,7 @@ func claudeIn(at place) *Agent {
 		// unless Full window. It is the model's own entry, so Desktop's
 		// models have it with Claude Code itself off magpie too, where
 		// Claude's own models compact as they did
-		work := func(ref string) int {
+		work := func(ref string, listed1M bool) int {
 			if n := provider.CompactSet(ref); n > 0 {
 				return n
 			}
@@ -1292,6 +1530,13 @@ func claudeIn(at place) *Agent {
 			if s.CompactAt == 0 && provider.WindowTyped(ref) {
 				return -1
 			}
+			// a model Desktop lists by its 1M id alone, which the user asked
+			// for with Only each model's largest window, runs to that 1M:
+			// held to the working window, Desktop's 1M entry compacted at
+			// 272K (henglu486729 on X). A threshold they typed still wins
+			if s.CompactAt == 0 && listed1M {
+				return -1
+			}
 			return cmp.Or(s.Compact(), -1)
 		}
 		var models []claudeBudget
@@ -1302,7 +1547,8 @@ func claudeIn(at place) *Agent {
 			for _, e := range shown {
 				for _, id := range append([]string{gateway.DesktopID(e)}, again[e.ID]...) {
 					if claudeName(id) == "" {
-						models = append(models, claudeBudget{id: id, window: e.Context, long: gateway.DesktopListed1M(e), compact: work(e.ID), behaves: behaves[id] != ""})
+						long := gateway.DesktopListed1M(e)
+						models = append(models, claudeBudget{id: id, window: e.Context, long: long, compact: work(e.ID, long && e.Context >= claudeLong), behaves: behaves[id] != ""})
 					}
 				}
 			}
@@ -1326,12 +1572,12 @@ func claudeIn(at place) *Agent {
 				if v == "" || claudeModel(bare) || provider.ClaudeGroup(bare) {
 					continue
 				}
-				models = append(models, claudeBudget{id: spell(v), window: window[bare], long: strings.HasSuffix(v, "[1m]"), compact: work(bare)})
+				models = append(models, claudeBudget{id: spell(v), window: window[bare], long: strings.HasSuffix(v, "[1m]"), compact: work(bare, false)})
 			}
 			// the one for every model else, as the variable gave it: none
 			// on a Claude main model, which Anthropic runs to its own
 			if m, _ := tierAt(main); !claudeModel(strings.TrimSuffix(m, "[1m]")) && !provider.ClaudeGroup(strings.TrimSuffix(m, "[1m]")) {
-				def = s.Compact()
+				def = claudeCompactCap(s.Compact())
 			}
 		}
 		// the user's own top-level window is the one a model without an
@@ -1575,8 +1821,16 @@ func claudeIn(at place) *Agent {
 	}
 	putClouds := func() error {
 		var back []edit.KV
+		// the originals are read and stay stashed until the write that puts
+		// them back has gone through: one that fails leaves them for the
+		// next try (#4258)
+		keys := make([]string, 0, len(agentenv.ClaudeProviders))
 		for _, k := range agentenv.ClaudeProviders {
-			raw := unstash(cloudKey(k))
+			keys = append(keys, cloudKey(k))
+		}
+		peeked := peek(keys...)
+		for _, k := range agentenv.ClaudeProviders {
+			raw := peeked[cloudKey(k)]
 			if raw == "" || !json.Valid([]byte(raw)) {
 				continue
 			}
@@ -1587,19 +1841,30 @@ func claudeIn(at place) *Agent {
 			back = append(back, edit.KV{Path: "env." + k, Value: json.RawMessage(raw)})
 		}
 		if len(back) == 0 {
+			// nothing of theirs to put back: what was peeked is given up,
+			// as it was when it was taken out up front
+			forgetValues(peeked)
 			return nil
 		}
-		return edit.SetJSON(path, back...)
+		if err := edit.SetJSON(path, back...); err != nil {
+			return err
+		}
+		forgetValues(peeked)
+		return nil
 	}
 	// unroute takes magpie's endpoint and models out of Claude Code's env
 	// and puts back the endpoint and token the stash kept from before magpie
 	// was wired in; it answers the model Claude Code was on then, for
 	// Unwire to go back to
 	unroute := func() (string, error) {
+		unonboard()
 		if err := dropOutput(); err != nil {
 			return "", err
 		}
 		if err := dropCompact(); err != nil {
+			return "", err
+		}
+		if err := dropPct(); err != nil {
 			return "", err
 		}
 		// the window and capabilities stay as Claude Desktop's Code tab
@@ -1650,20 +1915,43 @@ func claudeIn(at place) *Agent {
 			}
 		}
 		forget(autoKey)
-		was := unstash(at.key("claude.model"))
+		// the advisor goes where it is on magpie's model, and its switch
+		// where magpie wrote it
+		if isMagpie(strings.TrimSuffix(claudeReadOwn(jsonGet(path, "advisorModel")()), "[1m]")) {
+			if err := edit.DelJSON(path, "advisorModel"); err != nil {
+				return "", err
+			}
+		}
+		if advisorOurs() {
+			if err := edit.DelJSON(path, "env."+claudeAdvisorEnv); err != nil {
+				return "", err
+			}
+		}
+		forget(advisorKey)
+		// the originals are read and stay stashed until the write that puts
+		// them back has gone through: one that fails leaves them stashed
+		// for the next try (#4258). The model is the caller's to take out:
+		// its write, where there is one, comes after unroute.
+		stashKeys := make([]string, 0, len(claudeOwnEnv)+3)
+		stashKeys = append(stashKeys, at.key("claude.model"), at.key("claude.base_url"), at.key("claude.auth_token"))
+		for _, k := range claudeOwnEnv {
+			stashKeys = append(stashKeys, at.key("claude.env."+k))
+		}
+		peeked := peek(stashKeys...)
+		was := peeked[at.key("claude.model")]
 		var back []edit.KV
 		for _, k := range claudeOwnEnv {
 			// one the user set again since is theirs as it is
 			// one of magpie's kept by an older magpie as the user's is no
 			// model of their endpoint's (roswellcsy on X)
-			if v := unstash(at.key("claude.env." + k)); v != "" && rawEnv(k) == "" && !(contains(claudeModelEnv, k) && claudeMagpieModel(v)) {
+			if v := peeked[at.key("claude.env."+k)]; v != "" && rawEnv(k) == "" && !(contains(claudeModelEnv, k) && claudeMagpieModel(v)) {
 				back = append(back, edit.KV{Path: "env." + k, Value: v})
 			}
 		}
-		if u := unstash(at.key("claude.base_url")); u != "" {
+		if u := peeked[at.key("claude.base_url")]; u != "" {
 			back = append(back, edit.KV{Path: "env.ANTHROPIC_BASE_URL", Value: u})
 		}
-		if t := unstash(at.key("claude.auth_token")); t != "" {
+		if t := peeked[at.key("claude.auth_token")]; t != "" {
 			back = append(back, edit.KV{Path: "env.ANTHROPIC_AUTH_TOKEN", Value: t})
 		}
 		if len(back) > 0 {
@@ -1671,6 +1959,15 @@ func claudeIn(at place) *Agent {
 				return "", err
 			}
 		}
+		// what was put back is taken out of the stash; the model stays for
+		// the caller's write
+		taken := make(map[string]string, len(peeked))
+		for k, v := range peeked {
+			if k != at.key("claude.model") {
+				taken[k] = v
+			}
+		}
+		forgetValues(taken)
 		return was, nil
 	}
 	var writeTiers func(main string, tiers map[string]string) error
@@ -1693,11 +1990,18 @@ func claudeIn(at place) *Agent {
 					keys = append(keys, "env."+k)
 				}
 			}
+			if err := edit.DelJSON(path, keys...); err != nil {
+				return err
+			}
+			// the stashed values go once the write that takes magpie's out
+			// has gone through (#4258): the model the user had is given up
+			// for Claude Code's own default here, and the endpoint and token
+			// unroute put back are already out of the stash
 			forget(at.key("claude.model"), at.key("claude.base_url"), at.key("claude.auth_token"), mainKey, wroteAt, aboutKey)
 			for _, k := range claudeOwnEnv {
 				forget(at.key("claude.env." + k))
 			}
-			return edit.DelJSON(path, keys...)
+			return nil
 		}
 		if isMagpie(v) {
 			if !routed() {
@@ -1789,7 +2093,13 @@ func claudeIn(at place) *Agent {
 		if _, err := unroute(); err != nil {
 			return err
 		}
-		return edit.SetJSON(path, edit.KV{Path: "model", Value: v})
+		if err := edit.SetJSON(path, edit.KV{Path: "model", Value: v}); err != nil {
+			return err
+		}
+		// the user's pick replaces the model the stash kept: given up once
+		// the write has gone through (#4258)
+		forget(at.key("claude.model"))
+		return nil
 	}
 
 	// mainWord is the main model as settings.json's "model" says it. A
@@ -1919,7 +2229,11 @@ func claudeIn(at place) *Agent {
 		if err := edit.SetJSON(path, kvs...); err != nil {
 			return err
 		}
+		onboard()
 		if err := writeCompact(); err != nil {
+			return err
+		}
+		if err := writePct(); err != nil {
 			return err
 		}
 		if err := writePicker(); err != nil {
@@ -2129,7 +2443,9 @@ func claudeIn(at place) *Agent {
 	}
 	// subagents: the model one runs on when it names none (general-purpose,
 	// an agent of the user's without a model:). Unset, the session's, as
-	// before; an agent that names a tier (Explore's haiku) takes the tier's.
+	// before. Explore and Plan say inherit, so Claude Code never reads the
+	// variable for them; the gateway moves their turns onto it
+	// (gateway.claudeSubagentPick, #7176).
 	// setSubagent writes the subagents' model and effort. With no model,
 	// the variable goes and the effort is kept unwritten (subagentSaved):
 	// the main model at an effort would pin every subagent to it.
@@ -2285,6 +2601,56 @@ func claudeIn(at place) *Agent {
 			})
 		},
 	})
+	// advisor: the model Claude Code's advisor runs on (settings.json's
+	// advisorModel, as /advisor writes it), turned on for magpie's models
+	// (claudeAdvisorEnv). Unset, no advisor. The gateway runs it for a
+	// model whose upstream can't. Claude Code reads both as it starts.
+	fields = append(fields, Field{
+		Key: "advisor", Label: "advisor model", Quiet: true,
+		Get: func() string {
+			if !routed() {
+				return ""
+			}
+			return claudeReadOwn(jsonGet(path, "advisorModel")())
+		},
+		Set: func(v string) error {
+			v = strings.TrimSpace(v)
+			if !routed() {
+				if v == "" {
+					return nil
+				}
+				return fmt.Errorf("pick a model through magpie for Claude Code first; its advisor can then have a model")
+			}
+			if v != "" && !isMagpie(strings.TrimSuffix(v, "[1m]")) {
+				return fmt.Errorf("advisor: %q is not a model magpie serves", v)
+			}
+			if v == "" {
+				keys := []string{"advisorModel"}
+				if advisorOurs() {
+					keys = append(keys, "env."+claudeAdvisorEnv)
+				}
+				forget(advisorKey)
+				return edit.DelJSON(path, keys...)
+			}
+			kv := []edit.KV{{Path: "advisorModel", Value: spell(v)}}
+			if rawEnv(claudeAdvisorEnv) == "" || advisorOurs() {
+				stash(map[string]string{advisorKey: "1"})
+				kv = append(kv, edit.KV{Path: "env." + claudeAdvisorEnv, Value: "1"})
+			}
+			return edit.SetJSON(path, kv...)
+		},
+		Options: func(map[string]string) []Option {
+			if !routed() {
+				return nil
+			}
+			return claudeViaMagpie(false)
+		},
+	})
+	// permission mode: the mode a new session starts in, Claude Code's own
+	// permissions.defaultMode (EricChenChannel on X). The user's setting,
+	// not magpie's wiring (Own): written only when picked here, and
+	// nothing magpie does takes it out or puts it back.
+	fields = append(fields, claudePermissionField(path))
 	// its sign-in while it runs through magpie: magpie's key, or its own
 	// claude.ai sign-in kept (loginKey), where the gateway takes any key
 	fields = append(fields, Field{
@@ -2336,10 +2702,12 @@ func claudeIn(at place) *Agent {
 	self = &Agent{
 		ID: "claude", Name: "Claude Code", Icon: "claudecode-color", Aliases: []string{"cc", "claude-code"},
 		UA:  []string{"claude-cli", "claude-code"},
-		Bin: "claude", Dir: filepath.Dir(path), Path: path,
-		Fields:       fields,
-		ModelAliases: claudeAliases,
-		Telemetry:    claudeTelemetry(at, path),
+		Bin: "claude", Dir: filepath.Dir(path), Path: path, signIn: ".credentials.json",
+		synced: claudeSynced, syncedKeys: claudeSyncedKeys,
+		claudeSettings: &ClaudeSettings{path: path, distro: at.wsl, id: at.id},
+		Fields:         fields,
+		ModelAliases:   claudeAliases,
+		Telemetry:      claudeTelemetry(at, path),
 		// Claude Code as it was before magpie: its default puts it back as
 		// installed, on Anthropic's endpoint, where this brings back the
 		// endpoint, token and model the user had
@@ -2349,7 +2717,10 @@ func claudeIn(at place) *Agent {
 			if err != nil {
 				return err
 			}
-			forget(at.key("claude.model"), at.key("claude.base_url"), at.key("claude.auth_token"), mainKey, wroteAt, aboutKey)
+			// the model stays stashed until the write below has put it back
+			// or given it up (#4258); the endpoint and token unroute put
+			// back are already out of the stash
+			forget(at.key("claude.base_url"), at.key("claude.auth_token"), mainKey, wroteAt, aboutKey)
 			for _, k := range claudeOwnEnv {
 				forget(at.key("claude.env." + k))
 			}
@@ -2367,10 +2738,17 @@ func claudeIn(at place) *Agent {
 			// the model left alone where magpie had none to take over
 			switch {
 			case was != "" && !isMagpie(was):
-				return edit.SetJSON(path, edit.KV{Path: "model", Value: was})
+				if err := edit.SetJSON(path, edit.KV{Path: "model", Value: was}); err != nil {
+					return err
+				}
 			case isMagpie(get()):
-				return edit.DelJSON(path, "model")
+				if err := edit.DelJSON(path, "model"); err != nil {
+					return err
+				}
 			}
+			// put back, given up, or none to take over: the stash keeps no
+			// model past a Disconnect that went through
+			forget(at.key("claude.model"))
 			return nil
 		},
 		// the catalog's models, with their levels, as Claude Code is told
@@ -2383,6 +2761,8 @@ func claudeIn(at place) *Agent {
 				}
 				return desktopOnly()
 			}
+			// connected before magpie marked the first run done
+			onboard()
 			// a switch turned on since, or left by an older magpie
 			if err := dropClouds(); err != nil {
 				return err
@@ -2435,6 +2815,9 @@ func claudeIn(at place) *Agent {
 			if err := writeCompact(); err != nil {
 				return err
 			}
+			if err := writePct(); err != nil {
+				return err
+			}
 			if err := writePicker(); err != nil {
 				return err
 			}
@@ -2483,14 +2866,6 @@ func claudeIn(at place) *Agent {
 			// sends is for magpie (claudeKeyed): with a key of the user's
 			// own it is their endpoint, told as it is, never asked (#3480)
 			keyed := claudeKeyed(at, path)
-			// an administrator's settings win over the user's
-			managed := claudeManaged()
-			if at.sys != nil {
-				managed = at.sys("/etc/claude-code/managed-settings.json")
-			}
-			if u, _ := edit.GetJSON(managed, "env.ANTHROPIC_BASE_URL"); u != "" && u != at.gw() && !(keyed && reachesMagpie(u, at.gw())) {
-				return "Claude Code's managed settings (" + at.native(managed) + ") set ANTHROPIC_BASE_URL to " + u + ", which wins over magpie's"
-			}
 			if keyed {
 				if off := wiringOff("Claude Code", path, getEnv, "ANTHROPIC_BASE_URL", at.gw()); off != "" {
 					return off
@@ -2498,7 +2873,8 @@ func claudeIn(at place) *Agent {
 			} else if u, _ := getEnv("ANTHROPIC_BASE_URL"); u != at.gw() {
 				return whatsOff("Claude Code", path, "ANTHROPIC_BASE_URL", u, at.gw())
 			}
-			if why := claudeCloud(at, path); why != "" {
+			// a switch in settings.json, which connecting takes out
+			if f, why := claudeCloudAt(at, path); why != "" && f == path {
 				return why
 			}
 			// the key it sends: none where it keeps its claude.ai sign-in,
@@ -2519,6 +2895,22 @@ func claudeIn(at place) *Agent {
 				return where + " " + how + ", so Claude Code sends magpie its claude.ai sign-in, if it has one, not magpie's key — to keep it so, set its sign-in to claude.ai"
 			}
 			return wiringOff("Claude Code", path, getEnv, "ANTHROPIC_AUTH_TOKEN", at.gwKey())
+		},
+		// an administrator's base URL, which wins over the one magpie
+		// writes, or a provider switch in managed settings, .claude.json or
+		// the shell: setting Claude Code again can't change either
+		Outside: func() string {
+			if !isMagpie(get()) {
+				return ""
+			}
+			managed := claudeManagedAt(at)
+			if u, _ := edit.GetJSON(managed, "env.ANTHROPIC_BASE_URL"); u != "" && u != at.gw() && !(claudeKeyed(at, path) && reachesMagpie(u, at.gw())) {
+				return noticeClaudeManagedBase.say("file", at.native(managed), "url", u)
+			}
+			if f, why := claudeCloudAt(at, path); f != path {
+				return why
+			}
+			return ""
 		},
 		// every prompt typed into Claude Code goes into history.jsonl, and
 		// so does every one magpie's bridge gives it in magpie's own work
@@ -3110,7 +3502,11 @@ func claudeAsk(at place, path, u string) {
 func claudeMain(path string) string {
 	env := func(k string) string { v, _ := edit.GetJSON(path, "env."+k); return v }
 	m, _ := edit.GetJSON(path, "model")
-	if t := strings.TrimSuffix(m, "[1m]"); contains(claudeTiers, t) {
+	t := strings.TrimSuffix(m, "[1m]")
+	if !contains(claudeTiers, t) {
+		t = claudeVersionedTierAlias(t)
+	}
+	if t != "" {
 		m = env(tierEnv(t))
 	}
 	if m == "" {
@@ -3121,6 +3517,19 @@ func claudeMain(path string) string {
 	}
 	m, _ = tierAt(claudeReadOwn(m))
 	return m
+}
+
+// Claude Code 2.1.316 migrates tier aliases to dated model names once. Only
+// those exact family/version/date spellings still name their tier in magpie.
+var claudeVersionedTierAliasRE = lazyre.New(`^(opus|sonnet|haiku|fable)-[0-9]+(?:-[0-9]+)?-[0-9]{8}$`)
+
+func claudeVersionedTierAlias(model string) string {
+	model = strings.TrimSuffix(model, "[1m]")
+	m := claudeVersionedTierAliasRE.FindStringSubmatch(strings.ToLower(model))
+	if len(m) != 2 {
+		return ""
+	}
+	return m[1]
 }
 
 // claudeReadOwn is a model as settings.json says it, read as magpie serves
@@ -3136,10 +3545,11 @@ var (
 	noticeClaudeUltracode = newNotice("an open Claude Code session keeps the ultracode it started with — restart it to use this.")
 )
 
-// why a Claude Code wired to magpie goes to a cloud instead (claudeCloud)
+// why a Claude Code wired to magpie goes elsewhere: a cloud (claudeCloud) or an administrator's base URL (Outside)
 var (
-	noticeClaudeCloudFile  = newNotice("{file} sets {var}, so Claude Code sends its requests to {cloud}, not to magpie: take it out there to go through magpie.")
-	noticeClaudeCloudShell = newNotice("{var} is set in your shell's environment, so Claude Code started there sends its requests to {cloud}, not to magpie: take it out of your shell's profile to go through magpie.")
+	noticeClaudeCloudFile   = newNotice("{file} sets {var}, so Claude Code sends its requests to {cloud}, not to magpie: take it out there to go through magpie.")
+	noticeClaudeManagedBase = newNotice("Claude Code's managed settings ({file}) set ANTHROPIC_BASE_URL to {url}, which wins over magpie's: take it out there to go through magpie.")
+	noticeClaudeCloudShell  = newNotice("{var} is set in your shell's environment, so Claude Code started there sends its requests to {cloud}, not to magpie: take it out of your shell's profile to go through magpie.")
 )
 
 // magpiesPicker says whether settings.json's modelPicker is one magpie
@@ -3192,4 +3602,42 @@ func inMagpieWork(m map[string]json.RawMessage) bool {
 	base := strings.TrimRight(project, `/\`)
 	base = base[strings.LastIndexAny(base, `/\`)+1:]
 	return base == "magpie-claude-work" || strings.HasPrefix(base, "magpie-claude-work-")
+}
+
+// claudePermissionModes are the modes Claude Code's permissions.defaultMode
+// takes (2.1.316), each with the name its own /permissions gives it.
+var claudePermissionModes = []Option{
+	{Value: "default", Label: "Default", Note: "asks before each edit and command"},
+	{Value: "acceptEdits", Label: "Accept edits", Note: "edits files without asking"},
+	{Value: "plan", Label: "Plan mode", Note: "reads and plans, changes nothing"},
+	{Value: "auto", Label: "Auto", Note: "a classifier lets safe actions through"},
+	{Value: "dontAsk", Label: "Don't ask", Note: "refuses what isn't allowed, never asks"},
+	{Value: "bypassPermissions", Label: "Bypass permissions", Note: "runs everything without asking"},
+}
+
+// claudePermissionField is the permission mode Claude Code at path starts
+// a new session in. Bypass permissions also records the consent Claude
+// Code otherwise asks for (skipDangerousModePermissionPrompt), without
+// which it ignores the mode at launch; empty takes the mode out, back to
+// Claude Code's own default, and leaves a consent given before.
+func claudePermissionField(path string) Field {
+	return Field{
+		Key: "permission_mode", Label: "permission mode", Quiet: true, Own: true,
+		Get: jsonGet(path, "permissions.defaultMode"),
+		Set: func(v string) error {
+			v = strings.TrimSpace(v)
+			if v == "" {
+				return edit.DelJSON(path, "permissions.defaultMode")
+			}
+			if !slices.ContainsFunc(claudePermissionModes, func(o Option) bool { return o.Value == v }) {
+				return fmt.Errorf("permission mode: Claude Code has no mode %q", v)
+			}
+			kv := []edit.KV{{Path: "permissions.defaultMode", Value: v}}
+			if v == "bypassPermissions" {
+				kv = append(kv, edit.KV{Path: "skipDangerousModePermissionPrompt", Value: true})
+			}
+			return edit.SetJSON(path, kv...)
+		},
+		Options: func(map[string]string) []Option { return slices.Clone(claudePermissionModes) },
+	}
 }

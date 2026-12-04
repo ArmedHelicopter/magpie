@@ -16,6 +16,13 @@
 //                                 saves it in Downloads as name.png, and
 //                                 answers { path } ("" in magpie web,
 //                                 where the browser downloads it)
+//   await magpie.openPlugin(name) opens the sheet of the npm package
+//                                 name (@scope/pkg) over the window: what
+//                                 it is and its Install, for the reader
+//                                 to press. Nothing is installed by the
+//                                 call. Only while the page is seen, one
+//                                 each 1.5s. An older magpie has none, so
+//                                 test for it first
 //   magpie.context                where a panel is (P5): { provider: {
 //                                 id, name } } in a provider's editor,
 //                                 else {}; set once magpie.ready is
@@ -98,8 +105,10 @@
   function paint(theme) {
     const root = document.documentElement;
     root.dataset.theme = theme.dark ? "dark" : "light";
-    // the frame's canvas matches the window's, not a white sheet in dark
-    root.style.colorScheme = theme.dark ? "dark" : "light";
+    // the frame's canvas matches the window's, not a white sheet in dark;
+    // a light one is light only, so a browser that repaints light pages
+    // dark leaves it as the window is left (xjp on X)
+    root.style.colorScheme = theme.dark ? "dark" : "light only";
     root.lang = theme.lang || "en";
     for (const [k, v] of Object.entries(theme.tokens || {})) root.style.setProperty("--magpie-" + k, v);
   }
@@ -189,6 +198,7 @@
       set: (options) => call("options.set", { options }),
     },
     read: (name, params) => call("read", { name, params }),
+    openPlugin: (name) => call("plugin.open", { name }),
     image: {
       copy: (png) => call("image.copy", { png }),
       save: (png, name) => call("image.save", { png, name }),

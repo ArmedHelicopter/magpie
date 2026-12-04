@@ -2,7 +2,7 @@
 // files — Claude Code's projects/*/<id>.jsonl (and Qoder's, the same kind),
 // Codex's rollout files, OpenCode's database (or its older JSON files) and
 // ZCode's, Pi's session files and omp's, DeepSeek Harness's, Cline's, Grok
-// Build's, WorkBuddy's and CodeBuddy Code's, Droid's, Cursor CLI's and Alma's chat stores — with the tokens each spent, what that cost at the
+// Build's, WorkBuddy's and CodeBuddy Code's, Droid's, Cursor CLI's, Alma's and OpenMausBot's chat stores — with the tokens each spent, what that cost at the
 // effective price, and the command that resumes it. It only ever reads the
 // agents' folders.
 //
@@ -35,6 +35,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/bridgesid"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/dirent"
 	"github.com/yetone/magpie/internal/lazyre"
@@ -121,7 +122,7 @@ type Session struct {
 	// Gateway: seen only through magpie's gateway, with no file of the
 	// agent's on this computer (external.go)
 	Gateway       bool          `json:"gateway,omitempty"`
-	Agent         string        `json:"agent"` // magpie agent id: claude, codex, opencode, pi, omp, zcode, dsh, cline, qoder, qoder-cn, grok, workbuddy, workbuddy-ai, codebuddy, droid, cursor, hermes, alma, kimi, agy
+	Agent         string        `json:"agent"` // magpie agent id: claude, codex, opencode, pi, omp, zcode, dsh, cline, qoder, qoder-cn, grok, workbuddy, workbuddy-ai, codebuddy, droid, cursor, hermes, alma, openmausbot, catpaw, liveagent, kimi, agy, dim
 	ID            string        `json:"id"`
 	Cwd           string        `json:"cwd"`
 	Title         string        `json:"title"` // the name it was given, else the agent's own title, else the first prompt
@@ -151,6 +152,10 @@ type Session struct {
 	// Subagents are the conversations its agent started inside it, each
 	// read with SubagentTranscript (subagents.go)
 	Subagents []Subagent `json:"subagents,omitempty"`
+	// Whole is the session summed with its subagents that are sessions of
+	// their own (Codex's threads), set by a listing on one that has some
+	// (whole.go). Tokens, Cost and Models above stay the session's own.
+	Whole *Whole `json:"whole,omitempty"`
 	// WSL is the WSL distro the session ran in, its files read through
 	// \\wsl.localhost (see wsl.go); "" for this computer's own
 	WSL string `json:"wsl,omitempty"`
@@ -216,7 +221,7 @@ type state struct {
 	// the agent whose file it is, for its parseVersions
 	Agent     string            `json:"agent,omitempty"`
 	Codex     *codexUsageState  `json:"-"`
-	codexPath string            // the rollout read, for its fork's parent
+	parsePath string            // the file read: a Codex fork's parent, a Pi subagent's lead (piLeadID)
 	Claude    *claudeUsageState `json:"claude,omitempty"`
 	Head      digest            `json:"head,omitzero"`
 	// int32 beside CdRead: the head is headLen bytes at most, and the 8 bytes
@@ -274,6 +279,16 @@ type StateMore struct {
 	Custom                string            `json:"custom,omitempty"` // the name the user gave it
 	First                 string            `json:"first,omitempty"`  // the first message, when no prompt looked typed
 	Convs                 []string          `json:"convs,omitempty"`  // the gateway's ids for its requests (dshConvs)
+	// Claude Code subagent: what it was asked (its first user line, as
+	// ccTask reads it), and the agent-<id>.meta.json beside it. Kept with
+	// the file's state, so a restart opens neither again for each of
+	// thousands of subagent files (shangyuan0818 on X).
+	Task     string     `json:"task,omitempty"`
+	TaskRead bool       `json:"task_read,omitempty"`
+	SubMeta  *ccSubMeta `json:"sub_meta,omitempty"`
+	// Claude Code: before a fork subagent's first prompt, where its
+	// assistant messages copy the parent's reply (fork-context-ref)
+	ForkHead bool `json:"fork_head,omitempty"`
 	// ResponseIDs are the ids of the replies its own requests got, as the
 	// gateway wrote them on its routes and the agent kept them with the
 	// reply (dsh's replay state): they name a request after the fact, where
@@ -315,6 +330,9 @@ type StateMore struct {
 	Dsh *dshCarry `json:"dsh,omitempty"`
 	// Cline: the messages file its counts were read from
 	Cline *clineCarry `json:"cline,omitempty"`
+	// WorkBuddy: the time of the reply Msg counted, to take back its
+	// share in peak hours with it (useAt)
+	MsgAt time.Time `json:"msg_at,omitzero"`
 }
 
 // noMore is what more gives for a state with none: read, never written.
@@ -348,10 +366,10 @@ func moreOf(m StateMore) *StateMore {
 func (m *StateMore) zero() bool {
 	return m == nil || m.DBRevision == "" && !m.CodexIdentityConflict && m.CodexNickname == "" &&
 		len(m.CodexSpawnNames) == 0 && len(m.CodexSpawnConflicts) == 0 && len(m.CodexAgentIDs) == 0 &&
-		len(m.CodexAgentConflicts) == 0 && m.Named == "" && m.Custom == "" && m.First == "" &&
+		len(m.CodexAgentConflicts) == 0 && m.Named == "" && m.Custom == "" && m.First == "" && m.Task == "" && !m.TaskRead && m.SubMeta == nil && !m.ForkHead &&
 		len(m.Convs) == 0 && len(m.ResponseIDs) == 0 && len(m.SeedConvs) == 0 && len(m.TurnConvs) == 0 &&
 		m.Root == "" && m.Leaf == "" && len(m.Compacts) == 0 && m.Since.IsZero() &&
-		m.Grok == nil && m.Droid == nil && m.Kimi == nil && m.Agy == nil && m.Dsh == nil && m.Cline == nil
+		m.Grok == nil && m.Droid == nil && m.Kimi == nil && m.Agy == nil && m.Dsh == nil && m.Cline == nil && m.MsgAt.IsZero()
 }
 
 // day is one local date's share of a file: tokens by model, and the time
@@ -375,6 +393,9 @@ type day struct {
 	// skills called up, by the skill's (subagents' files included)
 	Tools  named[int] `json:"t,omitempty"`
 	Skills named[int] `json:"k,omitempty"`
+	// Peaks are the share of Models spent in a Peak's hours, by peakKey:
+	// only a model billed by the hour's (peak.go)
+	Peaks named[Tokens] `json:"p,omitempty"`
 }
 
 // routerSkill is the one skill magpie's skill router gives an agent
@@ -421,12 +442,41 @@ func routedSkill(path string) string {
 // idleGap is the longest pause between two lines still counted as work.
 const idleGap = 5 * time.Minute
 
-// dateOf is the local date of a time, "" for none.
+// dateOf is the local date of a time (in Local), "" for none.
 func dateOf(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	return t.In(time.Local).Format(time.DateOnly)
+	return t.In(Local()).Format(time.DateOnly)
+}
+
+// local is Settings' time zone as zone last read it: own is nil when none
+// is set, and the days are then the system's, time.Local as it is when
+// asked (a test moves it); local is nil before the first read.
+var local atomic.Pointer[struct{ own *time.Location }]
+
+// Local is the zone this magpie's days are dates in: Settings' timeZone
+// (JackyFill on X), else the system's. The setting is read again at each
+// load of the cache (zone), not on each line a parse dates.
+func Local() *time.Location {
+	z := local.Load()
+	if z == nil {
+		return zoneNow()
+	}
+	if z.own != nil {
+		return z.own
+	}
+	return time.Local
+}
+
+// zoneNow reads Settings' zone again, kept for Local, and is Local.
+func zoneNow() *time.Location {
+	own := settings.OwnZone()
+	local.Store(&struct{ own *time.Location }{own})
+	if own != nil {
+		return own
+	}
+	return time.Local
 }
 
 func (s *state) day(date string) *day {
@@ -471,7 +521,7 @@ func (s *state) saw(t time.Time, main bool) {
 		if gap := t.Sub(s.Last); main && !s.Last.IsZero() && gap < idleGap {
 			d := s.day(dateOf(t))
 			d.Active += gap.Milliseconds()
-			d.Hours.add(t.In(time.Local).Hour(), gap.Milliseconds())
+			d.Hours.add(t.In(Local()).Hour(), gap.Milliseconds())
 		}
 		s.Last = t
 	}
@@ -506,6 +556,7 @@ func (s *state) clone() *state {
 		d := &day{Active: v.Active, Models: slices.Clone(v.Models), Prompts: v.Prompts, Replies: v.Replies}
 		d.Hours = slices.Clone(v.Hours)
 		d.Tools, d.Skills = slices.Clone(v.Tools), slices.Clone(v.Skills)
+		d.Peaks = slices.Clone(v.Peaks)
 		c.Days[i].v = d
 	}
 	return &c
@@ -578,7 +629,12 @@ type fileMore struct {
 	hermes   *hermesDB
 	// Alma: its database, and what tells the chat's rows changed
 	alma *almaStore
-	rev  string
+	// OpenMausBot: its database, bots and usage rows
+	omb *ombStore
+	// CatPaw: its database, and the conversation's title and folder
+	catpaw *catpawConv
+	dim    *dimSession
+	rev    string
 	// agy: what conversation_summaries.db says of the conversation
 	agy    *agySummary
 	editor *cursorEditorMeta
@@ -902,6 +958,14 @@ func joinedIs(s, a, b string, sep ...byte) bool {
 	return len(s) == len(a)+1+len(b) && s[len(a)] == c && s[:len(a)] == a && s[len(a)+1:] == b
 }
 
+// bridged says id is the session of a Claude Code run the Claude
+// subscription bridge started (bridgesid.Is), not one of the user's: the
+// gateway counts every call of it already, under the agent that asked, and
+// read here too it was counted again as a local session's (iwinux on X).
+// It is the id alone that tells, so it holds wherever the run saved it: an
+// account's folder or the user's own, a caller's project or magpie's, WSL.
+func bridged(agent, id string) bool { return agent == "claude" && bridgesid.Is(id) }
+
 func listCCFiles(agent, dir string) []file {
 	projects := filepath.Join(dir, "projects")
 	watch(dir) // statFiles reads only the projects that changed
@@ -929,10 +993,13 @@ func listCCFiles(agent, dir string) []file {
 		root := filepath.Join(projects, project.Name())
 		for _, e := range readDirectory(root) {
 			if !e.IsDir() && strings.HasSuffix(e.Name(), ".jsonl") {
+				if bridged(agent, strings.TrimSuffix(e.Name(), ".jsonl")) {
+					continue
+				}
 				path, key := names.of(root, e.Name(), agent, strings.TrimSuffix(e.Name(), ".jsonl"))
 				f := file{agent: agent, key: key, path: path, main: true}
 				out = append(out, f)
-			} else if dirent.IsFolder(root, e) {
+			} else if dirent.IsFolder(root, e) && !bridged(agent, e.Name()) {
 				path := filepath.Join(root, e.Name())
 				subs := filepath.Join(path, "subagents")
 				for _, sub := range readDirectory(subs) {
@@ -979,6 +1046,13 @@ var filesHook func()
 
 func allFiles() []file { return allFilesWith(&allKept[0], zcodeFiles) }
 
+var fullPasses atomic.Int64
+
+// FullPasses is how many times this process has listed every agent's
+// session files. The CLI's tests hold `magpie sessions show agent:id` to
+// none (FindOne).
+func FullPasses() int64 { return fullPasses.Load() }
+
 // allFilesForTitles is allFiles with ZCode's sessions listed from their own
 // rows alone: a name poll needs titles, not every message counted
 // (zcodeFiles joins them for a session's size and last activity).
@@ -988,10 +1062,11 @@ func allFilesWith(kept *filesKept, zcode func() []file) []file {
 	if filesHook != nil {
 		filesHook()
 	}
+	fullPasses.Add(1)
 	lists := callFileLists(codexFiles())
-	lists = append(lists, openCodeFiles(), piFiles(), raftFiles(), cindyFiles(), wslFiles("pi", "raft", "omp", "kimi"), zcode())
+	lists = append(lists, openCodeFiles(), piFiles(), raftFiles(), cindyFiles(), agyFold(wslFiles("pi", "raft", "omp", "kimi", "antigravity", "agy")), zcode())
 	lists = append(lists, dshFiles(), clineFiles(), ccFiles("qoder", QoderDir("qoder")), ccFiles("qoder-cn", QoderDir("qoder-cn")),
-		grokFiles(), workbuddyFiles(), workbuddyAIFiles(), codebuddyFiles(), droidFiles(), ompFiles(), cursorFiles(), hermesFiles(), almaFiles(), kimiFiles(), agyFiles(),
+		grokFiles(), workbuddyFiles(), workbuddyAIFiles(), codebuddyFiles(), droidFiles(), ompFiles(), cursorFiles(), hermesFiles(), almaFiles(), openmausbotFiles(), catpawFiles(), dimFiles(), liveagentFiles(), kimiFiles(), agyFiles(),
 		antigravityFiles()) // #2190
 	// each lister asked Reads already; a file listed under another
 	// agent's name is held to that agent too
@@ -1105,6 +1180,10 @@ func Dirs() []string {
 		{cursorDataDir(), filepath.Join(cursorDataDir(), "projects")},
 		{filepath.Dir(cursorEditorDB()), cursorEditorDB()},
 		{AlmaDir(), almaDB()},
+		{OpenMausBotDir(), ombDB()},
+		{CatPawDir(), catpawDB()},
+		{DimDir(), dimDB()},
+		{LiveAgentDir(), liveagentSessions()},
 		{MiniMaxDir(), minimaxSessions()},
 		{KimiCodeDir(), kimiSessions()},
 		{AntigravityAppDir(), antigravityConversations()},
@@ -1435,11 +1514,24 @@ func CachePath() string { return filepath.Join(filepath.Dir(catalog.CachePath())
 // 27: Factory Droid's skills (its Skill tool and /<name> prompts).
 // 28: OpenCode 2's, Cline's and dsh's tool calls and skills.
 // 29: Claude Code's entrypoint (Entry), Desktop's Code tab apart.
+// 30: a day's share of a DeepSeek model's tokens spent in peak hours
+// (day.Peaks, #8256). A file kept at 29 is read again only when it holds
+// such a model (cacheBeforePeaks).
 //
 // A change to how one agent's files are read raises that agent's
 // parseVersions instead: a raise of cacheVersion reads every file of every
 // agent again, minutes of CPU for a long history after each update (#2278).
-const cacheVersion = 29
+const cacheVersion = 30
+
+// cacheBeforePeaks is the cacheVersion before day.Peaks. Its parses hold
+// the same as 30's but for those shares, which only a model billed by the
+// hour has, so a file of its holding none stands (keepCurrent) and the
+// update reads again only the sessions of DeepSeek's models, not every
+// file of every agent.
+const cacheBeforePeaks = 29
+
+// readsVersion is whether a kept file of cacheVersion v is read.
+func readsVersion(v int) bool { return v == cacheVersion || v == cacheBeforePeaks }
 
 // parseVersions is cacheVersion for one agent's parses, 0 when not listed:
 // raised, the parses of that agent's files kept by an older magpie are read
@@ -1464,7 +1556,20 @@ const cacheVersion = 29
 // (a parse kept from before has none, under the same row revision).
 // dsh 3: the ids of its newest turn's messages (TurnConvs), which a
 // request still answering carried and has no reply id for yet.
-var parseVersions = map[string]int{"codex": 3, "zcode": 1, "dsh": 3, "antigravity": 2}
+// agy 1: a step's tokens are counted under the model its conversation's
+// database names (agyStepModels), not "agy".
+// agy 2, antigravity 3: the skills a prompt calls up (/<name>) and a
+// model's read of a SKILL.md calls up (agyAskedSkills, agyTools); the
+// app's tool calls, from its transcript.
+// pi 1, raft 1, cindy 1: a pi-subagents tool result's model work is its
+// subagents', counted from their own files (piSubagentsRead).
+// workbuddy 1, workbuddy-ai 1, codebuddy 1: a session's first prompt is
+// its <user_query> when WorkBuddy wrote it in one block with its context
+// (wbTyped).
+// claude 1: a fork subagent's copy of its parent's reply (ForkHead).
+// dim 1: the id the gateway keys its requests by, from its first prompt
+// (Convs, DimConv).
+var parseVersions = map[string]int{"codex": 3, "zcode": 1, "dsh": 3, "antigravity": 3, "agy": 2, "pi": 1, "raft": 1, "cindy": 1, "workbuddy": 1, "workbuddy-ai": 1, "codebuddy": 1, "claude": 1, "dim": 1}
 
 type cacheFile struct {
 	Version int    `json:"version"`
@@ -1475,11 +1580,13 @@ type cacheFile struct {
 }
 
 // zone tells time zones apart well enough for the days kept by date: their
-// offsets in winter and in summer. Moved to another, the files are read again.
+// offsets in winter and in summer. Moved to another, the files are read
+// again. The zone is Local, read again here.
 func zone() string {
+	loc := zoneNow()
 	y := time.Now().Year()
-	_, w := time.Date(y, 1, 1, 0, 0, 0, 0, time.Local).Zone()
-	_, s := time.Date(y, 7, 1, 0, 0, 0, 0, time.Local).Zone()
+	_, w := time.Date(y, 1, 1, 0, 0, 0, 0, loc).Zone()
+	_, s := time.Date(y, 7, 1, 0, 0, 0, 0, loc).Zone()
 	return strconv.Itoa(w) + "/" + strconv.Itoa(s)
 }
 
@@ -1495,9 +1602,15 @@ func loadCache() {
 	saved() // the kept file as the last save left it
 	if b, done, err := readCacheFile(CachePath()); err == nil {
 		files, ok := decodeCache(b, z)
+		old := !isBinaryCache(b)
 		done()
 		if ok {
 			cache = files
+			if old {
+				// an older magpie's JSON: written again in the binary
+				// form, or it stays JSON until a file changes
+				saveCache()
+			}
 		}
 	}
 }
@@ -1628,6 +1741,11 @@ func saved() {
 		saving.Wait()
 	}
 	saving.Unlock()
+	ccFamilyWrites.Wait()
+	ccRestWrites.Wait()
+	ccRestIDWrites.Wait()
+	ccUUIDWait()
+	flushCallPack()
 }
 
 // saveHook, when a test sets it, runs before each save is written.
@@ -1663,6 +1781,7 @@ func writeCache(c *save) {
 		return
 	}
 	ok = true
+	writeCodexWindows(c.Files)
 }
 
 // refresh parses those of want that changed since their parse was kept, a
@@ -1677,7 +1796,7 @@ func refresh(want, all []file) {
 		if f.cold {
 			continue // in a stopped WSL distro: what was read of it stands
 		}
-		if s := parsed(f.path); s == nil || s.Size != f.size || s.Mod != f.mod.UnixNano() || ccStale(f, s) || (f.agent == "hermes" && (f.m().hermes == nil || f.m().rev == "" || s.more().DBRevision != f.m().rev)) || ((f.agent == "alma" || f.agent == "cursor" || f.agent == "agy" || f.agent == "antigravity") && s.more().DBRevision != f.m().rev) {
+		if s := parsed(f.path); s == nil || s.Size != f.size || s.Mod != f.mod.UnixNano() || ccStale(f, s) || (f.agent == "hermes" && (f.m().hermes == nil || f.m().rev == "" || s.more().DBRevision != f.m().rev)) || ((f.agent == "alma" || f.agent == "openmausbot" || f.agent == "catpaw" || f.agent == "dim" || f.agent == "cursor" || f.agent == "agy" || f.agent == "antigravity") && s.more().DBRevision != f.m().rev) {
 			if parsing[f.path] != nil {
 				// a refresh is reading it, another or this one (a path
 				// listed twice): its last parse stands until that one is
@@ -1762,13 +1881,16 @@ func refresh(want, all []file) {
 				j := &jobs[i]
 				// its file's calls lock is taken before a read slot, as
 				// readCalls takes them
-				calls := callsAlong(j.f, j.old)
+				// a rollout's window kept on disk: its calls are read on
+				// too, by readCalls, rather than ride a read from the start
+				old := codexWindowed(j.f, j.old)
+				calls := callsAlong(j.f, old)
 				release := readSlot()
 				end := readBegin()
 				if parseHook != nil {
 					parseHook()
 				}
-				j.parsed = parseWith(j.f, j.old, calls)
+				j.parsed = parseWith(j.f, old, calls)
 				end()
 				release()
 				if j.parsed.Agent != j.f.agent {
@@ -1825,6 +1947,7 @@ func refresh(want, all []file) {
 			if !unsaved {
 				continue
 			}
+			flushCallPack()
 			mu.Lock()
 			if generation == cacheGeneration {
 				saveCacheWithin(checkpointGap)
@@ -1833,6 +1956,7 @@ func refresh(want, all []file) {
 			unsaved = false
 		}
 	}
+	flushCallPack() // the calls read along, in one pack (call_pack.go)
 	mu.Lock()
 	progress.finish()
 	if generation == cacheGeneration {
@@ -1965,8 +2089,10 @@ func pricer() func(string) *catalog.Price {
 	}
 }
 
-// Reset forgets the kept parses, in memory only.
+// Reset forgets the kept parses, in memory only, and closes the index of
+// what was said, so a test's HOME can go.
 func Reset() {
+	ForgetSaid()
 	desktopTitles.Lock()
 	desktopTitles.names, desktopTitles.last = nil, nil
 	desktopTitles.Unlock()
@@ -1974,6 +2100,8 @@ func Reset() {
 	directoryCache.entries = map[string]directoryEntry{}
 	directoryCache.Unlock()
 	resetCalls()
+	forgetKeptReads()
+	forgetGoneSeen()
 	droidCallers.reset()
 	grokKinds.reset()
 	wslReset()
@@ -1983,6 +2111,7 @@ func Reset() {
 	mu.Lock()
 	defer mu.Unlock()
 	saved()
+	ccFamiliesForget()
 	cache, loaded = nil, false
 	cacheGeneration++
 	forgetKeptStats()
@@ -2011,6 +2140,9 @@ func ListUnless(limit, made int) (out []Session, now int, same bool) {
 			aliasSession(&out[i], alias)
 		}
 	}
+	// summed after the aliases, so the whole's models are named as the
+	// sessions' are
+	rollUpSessions(out)
 	return out, now, same
 }
 
@@ -2168,6 +2300,7 @@ func assembleListed(fs []file, price func(string) *catalog.Price, codexTitle fun
 	s.Subs = subIDs(fs, s.ID)
 	var custom, named, first string
 	models := map[string]*Model{}
+	var peaks map[string]Tokens
 	for _, f := range fs {
 		st := cache[f.path]
 		if st == nil {
@@ -2217,6 +2350,11 @@ func assembleListed(fs []file, price func(string) *catalog.Price, codexTitle fun
 			}
 			m.add(t)
 		}
+		for _, d := range st.Days.all() {
+			if d != nil && d.Peaks != nil {
+				peaks = peaksOf(peaks, d)
+			}
+		}
 	}
 	// the name the session goes by in its agent: one the user gave it, else
 	// Codex's thread name (session_index.jsonl), else the title the agent
@@ -2234,8 +2372,9 @@ func assembleListed(fs []file, price func(string) *catalog.Price, codexTitle fun
 		m := models[name]
 		if p := price(m.Model); p != nil {
 			// a sum of the session's calls of the model, at its base price:
-			// which call went over a long-context tier isn't known here
-			m.Cost, m.Priced = p.At(0).CostSplit(m.Input, m.Output, m.CacheRead, m.CacheWrite, m.CacheWrite1h), true
+			// which call went over a long-context tier isn't known here.
+			// Those made in its peak hours at what those hours bill.
+			m.Cost, m.Priced = costIn(*p, m.Model, m.Tokens, peaks), true
 			s.Cost += m.Cost
 		} else {
 			s.Unpriced++
@@ -2276,6 +2415,14 @@ func parserFor(agent string) sessionParser {
 		return sessionParser{whole: parseHermes}
 	case "alma":
 		return sessionParser{whole: parseAlma}
+	case "openmausbot":
+		return sessionParser{whole: parseOpenMausBot}
+	case "catpaw":
+		return sessionParser{whole: parseCatPaw}
+	case "dim":
+		return sessionParser{grow: parseDim}
+	case "liveagent":
+		return sessionParser{whole: parseLiveAgent}
 	case "opencode", "zcode":
 		return sessionParser{whole: parseOpenCode}
 	case "dsh":
@@ -2324,8 +2471,10 @@ func parseRead(f file, old *state, calls *callsRide) *state {
 			calls.release()
 		}
 	}()
-	// Summary caches contain aggregates only. After a restart, a changed
-	// Codex file rebuilds its transient response index from the source.
+	// sessions.json keeps aggregates only, and a rollout's window beside it
+	// (codex_window.go). A changed rollout with no window of its read kept
+	// rebuilds it from the source.
+	old = codexWindowed(f, old)
 	if f.agent == "codex" && old != nil && old.Codex == nil {
 		old = nil
 	}
@@ -2356,8 +2505,8 @@ func parseRead(f file, old *state, calls *callsRide) *state {
 	s.CdRead = parser.claude
 	s.ContentHash = prefixHash(f.path, f.size)
 	var head func([]byte) bool
+	s.Agent, s.parsePath = f.agent, f.path
 	if f.agent == "codex" {
-		s.codexPath = f.path
 		head = func(b []byte) bool { return codexHead(s, b, f.main) }
 	}
 	line := func(b []byte, _, _ int64) bool {
@@ -2384,6 +2533,15 @@ func parseRead(f file, old *state, calls *callsRide) *state {
 	}
 	if calls != nil {
 		calls.finish(off, err)
+	}
+	if parser.claude && !f.main && err == nil && SubagentOf(f.path) != "" {
+		// read: found or not, so the parse is not read again for it
+		s.own().TaskRead = true
+		if s.more().SubMeta == nil {
+			if m, ok := readCCMeta(f.path); ok {
+				s.own().SubMeta = &m
+			}
+		}
 	}
 	if isBuddy(f.agent) && s.Cwd == "" {
 		workbuddyMeta(s, f.path)
@@ -2901,6 +3059,13 @@ func priceOf(s settings.Settings, model string) (catalog.Price, bool) {
 	if m == "" {
 		return catalog.Price{}, false
 	}
+	// Kimi Code's own sign-in names its models "kimi-code/<model>", and
+	// "kimi-code" there is Kimi Code's name, not magpie's provider: the
+	// call is priced as one to the user's Kimi Code membership (#3331),
+	// as the ledger prices it
+	if pr, ok, _ := provider.KimiCodeSessionPrice(s, m); ok {
+		return pr, true
+	}
 	if pid, rest, ok := strings.Cut(m, "/"); ok {
 		// without a rate window's rate (#2463): a session sums its calls by
 		// model, not by time, so the window of the hour it is read in
@@ -2925,7 +3090,27 @@ func priceOf(s settings.Settings, model string) (catalog.Price, bool) {
 	// claude-opus-4-6
 	for _, id := range []string{bare, dated.ReplaceAllString(bare, ""), provider.PricedName(bare)} {
 		if pr, ok := catalog.PricedBy(makers(id), id); ok {
-			return pr, true
+			// at DeepSeek's list price, by DeepSeek's peak hours, as Usage
+			// prices a call read from a session file (#8256)
+			pr.Peak = provider.MakerPeak(id, pr)
+			// an Antigravity role id at what Antigravity counts it at
+			return provider.AgyScoped(m, pr), true
+		}
+	}
+	// a Claude id models.dev doesn't price under its name, at Anthropic's
+	// own price as Usage counts it (MakerPrice): what Anthropic told the
+	// user's Claude Code it costs, or a Mythos at its Fable's. PricedName
+	// above gives such an id back as it is once Claude Code has priced it,
+	// and models.dev has no entry for it: Claude Code's claude-mythos-5-2
+	// sessions were unpriced here while Usage priced their calls
+	// (shangyuan0818 on X). Only a Claude id: another maker's bare id is
+	// priced by the catalog above alone, as before.
+	for _, id := range []string{bare, dated.ReplaceAllString(bare, "")} {
+		if !strings.HasPrefix(id, "claude-") {
+			continue
+		}
+		if pr, ok := provider.MakerPrice(id); ok {
+			return provider.AgyScoped(m, pr), true
 		}
 	}
 	// Grok Build's fast variant (grok-4.7-build-fast), which only the Grok

@@ -77,6 +77,33 @@ const errRemoteNotShared = "remote magpie isn't shared; turn on Share on local n
 // usage on any page here, its key held to Claude's models there).
 const errRemoteHeld = "remote magpie tells this key none of its quotas, as it holds the key to a budget, models or accounts; on that computer, turn on Quotas for the key under Gateway keys, and let it use every model of a provider whose usage it is to see"
 
+// remoteRefused is the error of a 403 from p that isn't a key held or
+// read-only: "isn't shared" only when the magpie there says so (its
+// gateway's refusal names sharing on the local network). Any other 403 —
+// a client certificate the remote, or a proxy in front of it, asked for
+// and didn't get (hhdaxia on X: the Usage page said "isn't shared" while
+// its read went without the provider's certificate), an address not on
+// its allow list — is said as the remote said it.
+func remoteRefused(p Provider, res *http.Response, b []byte) error {
+	said := strings.TrimSpace(string(b))
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(b, &e) == nil && e.Error.Message != "" {
+		said = e.Error.Message
+	}
+	if strings.Contains(strings.ToLower(said), "shared on the local network") {
+		return errors.New(errRemoteNotShared)
+	}
+	if said == "" || strings.HasPrefix(said, "<") || len(said) > 600 {
+		// an HTML page, most likely a proxy's
+		return fmt.Errorf("%s refused magpie's request (%s), not as a magpie that isn't shared would; a proxy or a client certificate check in front of it may have", remoteName(p), res.Status)
+	}
+	return fmt.Errorf("%s refused magpie's request (%s): %s", remoteName(p), res.Status, said)
+}
+
 // errRemoteKey is a remote magpie that didn't take this provider's key (401).
 const errRemoteKey = "remote magpie didn't take this key; use one of its enabled gateway keys"
 
@@ -150,6 +177,8 @@ func CachedCards(now time.Time) []SubscriptionQuota {
 			if q.From == "" {
 				q.Kind = g.kind
 				q.Via = catalog.ViaHere(nil)
+				// a plugin's card actions are this computer's to press
+				q.Actions = nil
 				out = append(out, q)
 			}
 		}
@@ -201,6 +230,9 @@ func ReadAllCards(ctx context.Context) {
 var remoteCardCache struct {
 	sync.Mutex
 	m map[string]remoteCardsRead
+	// gen counts the times the cards were forgotten (a test's
+	// ForgetRemoteCardsForTest): a read asked before isn't kept after
+	gen int
 }
 
 type remoteCardsRead struct {
@@ -223,6 +255,7 @@ func ForgetRemoteCardsForTest() {
 	c := &remoteCardCache
 	c.Lock()
 	c.m = nil
+	c.gen++
 	c.Unlock()
 	k := &remoteKeyCache
 	k.Lock()
@@ -314,6 +347,11 @@ func namedRemoteCards(p Provider, cards []SubscriptionQuota) []SubscriptionQuota
 		if q.Provider == "" || catalog.Loops(q.Via) || !wanted(q.Provider) {
 			continue
 		}
+		if q.Provider == "codex" {
+			// a magpie before the ChatGPT plan's card was named for it
+			// (tmr11235 on X) still calls it "Codex"
+			q.Name = accountCard("codex").name
+		}
 		q.Provider = p.ID + "/" + q.Provider
 		q.Name += " · " + name
 		q.From = name
@@ -325,6 +363,8 @@ func namedRemoteCards(p Provider, cards []SubscriptionQuota) []SubscriptionQuota
 			q.Resets = nil
 		}
 		q.Checkins, q.CheckinBy, q.Checkin, q.CheckinOff = false, "", nil, false
+		// a plugin's card actions run on the other magpie's plugin
+		q.Actions = nil
 		if q.Windows == nil {
 			q.Windows = []QuotaWindow{}
 		}
@@ -391,11 +431,18 @@ func refreshRemote(ctx context.Context, p Provider, card, user string) {
 // that comes back after one asked later is not kept over it, so a slow
 // answer from before the key was held can't bring its cards back.
 func keepRemoteCards(id string, asked time.Time, cards []SubscriptionQuota, err error) remoteCardsRead {
+	return keepRemoteCardsOf(id, -1, asked, cards, err)
+}
+
+// keepRemoteCardsOf is keepRemoteCards for a read asked while the cards
+// were of generation gen (remoteCardCache.gen; -1, whichever): one asked
+// before they were forgotten isn't kept.
+func keepRemoteCardsOf(id string, gen int, asked time.Time, cards []SubscriptionQuota, err error) remoteCardsRead {
 	c := &remoteCardCache
 	c.Lock()
 	defer c.Unlock()
 	r := c.m[id]
-	if asked.Before(r.at) {
+	if asked.Before(r.at) || gen >= 0 && gen != c.gen {
 		return r
 	}
 	r.at = asked
@@ -405,8 +452,9 @@ func keepRemoteCards(id string, asked time.Time, cards []SubscriptionQuota, err 
 	case err != nil:
 		r.err = err.Error()
 	default:
-		// a card that came back round isn't kept, nor told again
-		r.cards, r.err, r.held = withoutLoops(cards), "", false
+		// a card that came back round isn't kept, nor told again; what
+		// the remote told for routing is laid on the windows (#6708)
+		r.cards, r.err, r.held = withRouting(withoutLoops(cards)), "", false
 	}
 	if c.m == nil {
 		c.m = map[string]remoteCardsRead{}
@@ -517,19 +565,40 @@ func remoteBody(ctx context.Context, p Provider, method, path string, wait time.
 // remoteBodyAs is remoteBody for an answer of up to max bytes, and with
 // noShare as the word for a remote that doesn't have the path.
 func remoteBodyAs(ctx context.Context, p Provider, method, path string, wait time.Duration, max int64, noShare string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, wait)
+	b, _, err := remoteBodyTagged(ctx, p, method, path, wait, max, noShare, "")
+	return b, err
+}
+
+// remoteBodyTagged is remoteBodyAs asking with If-None-Match: tag, when
+// not "", and giving back the answer's ETag. A 304 is a nil body and no
+// error: what was read with tag is still what the remote has.
+func remoteBodyTagged(ctx context.Context, p Provider, method, path string, wait time.Duration, max int64, noShare, tag string) ([]byte, string, error) {
+	// through p's own transport, as its model calls go: its proxy, its
+	// client certificate and the server certificate it trusts
+	ctx, cancel := context.WithTimeout(p.Via(ctx), wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, p.Anthropic+path, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	req.Header.Set("Accept", "application/json")
+	if tag != "" {
+		req.Header.Set("If-None-Match", tag)
+	}
 	p.signRemote(req, p.Key)
 	res, err := p.Do(http.DefaultClient, req)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", errRemoteUnreachable, remoteName(p), err)
+		return nil, "", fmt.Errorf("%s %s: %w", errRemoteUnreachable, remoteName(p), err)
 	}
 	defer res.Body.Close()
+	if tag != "" && res.StatusCode == http.StatusNotModified {
+		return nil, tag, nil
+	}
+	b, err := remoteBodyRead(ctx, p, res, max, noShare)
+	return b, res.Header.Get("ETag"), err
+}
+
+func remoteBodyRead(ctx context.Context, p Provider, res *http.Response, max int64, noShare string) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(res.Body, max))
 	if err != nil && ctx.Err() != nil {
 		return nil, fmt.Errorf("%s %s: %w", errRemoteUnreachable, remoteName(p), ctx.Err())
@@ -551,7 +620,7 @@ func remoteBodyAs(ctx context.Context, p Provider, method, path string, wait tim
 		case KeyReadOnlyCode:
 			return nil, fmt.Errorf("%s", errRemoteReadOnly)
 		}
-		return nil, fmt.Errorf("%s", errRemoteNotShared)
+		return nil, remoteRefused(p, res, b)
 	case res.StatusCode == http.StatusUnauthorized:
 		return nil, fmt.Errorf("%s", errRemoteKey)
 	case res.StatusCode < 200 || res.StatusCode >= 300:
@@ -578,10 +647,10 @@ const errRemoteResetUnknown = "%s didn't say in time whether the reset was used;
 func UseRemoteCodexReset(ctx context.Context, id, user, credit string) (ResetOutcome, error) {
 	p, card, ok := remoteOf(id)
 	if !ok || card != "codex" {
-		return ResetOutcome{}, fmt.Errorf("%s is no remote magpie's Codex card", id)
+		return ResetOutcome{}, fmt.Errorf("%s is no remote magpie's ChatGPT card", id)
 	}
 	if user == "" {
-		return ResetOutcome{}, errors.New("name the Codex account whose reset is used")
+		return ResetOutcome{}, errors.New("name the ChatGPT account whose reset is used")
 	}
 	q := url.Values{"user": {user}}
 	if credit != "" {

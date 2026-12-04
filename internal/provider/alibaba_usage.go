@@ -22,9 +22,21 @@ package provider
 //
 // The gateway has no public documentation: the fields are read as the
 // client does, from whichever per<N><Unit> pairs the reply has. Only the
-// personal plan's API is known; the Qwen AI platform's and Qwen Cloud's
-// plans sit behind a console of their own that takes a browser sign-in, so
-// they have no card (#5829).
+// personal plan's API is known. The Qwen AI platform's plan is read the
+// same way at its own console, with a sign-in to the platform instead of
+// an access key (qianwen_plan.go); Qwen Cloud's sits behind a console that
+// takes a browser sign-in, so it has no card (#5829).
+//
+// A RAM user's key is refused by the console (BailianGateway.Team.
+// NotAuthorised) until the main account grants what Alibaba's Token Plan
+// docs list for RAM users (aliRAMHint); the same API serves the main
+// account and RAM users, the bl CLI has no other route for them. Before
+// that, GenerateCLIAccessToken itself answers 403 NoPermission until the
+// RAM user is allowed modelstudio:GenerateCLIAccessToken, which none of
+// those grants includes (aliNoPermission, @ZDegress on X). Nothing reads a
+// personal plan's windows without that token: the Token Plan's own OpenAPI
+// (GetSubscriptionStats and the rest, which AliyunTokenPlanReadOnlyAccess
+// covers) tells only team seats and shared packages.
 
 import (
 	"bytes"
@@ -54,6 +66,18 @@ const (
 	aliUsageAPI   = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage"
 	aliPlanName   = "Token Plan"
 	aliKeyHint    = "check the AccessKey ID and Secret in the provider's editor (Alibaba Cloud console → AccessKey), and that the account may use Model Studio"
+	// aliRAMHint is what Alibaba asks of a RAM user's key for the Token
+	// Plan (Token Plan → Permissions and usage → RAM user authorization):
+	// two system policies the Bailian and ModelStudio ones don't include,
+	// and a permission given in Model Studio's own console. Without the
+	// last the console answers BailianGateway.Team.NotAuthorised (#6506).
+	aliRAMHint = "a RAM user's AccessKey needs, from the main account: the AliyunTokenPlanReadOnlyAccess and AliyunBSSReadOnlyAccess system policies in the RAM console (AliyunBailian* and AliyunModelStudio* policies don't cover the Token Plan), a custom policy allowing " + aliMintPermission + " (" + aliMintPolicy + "), and the Administrator or Subscription plan permission for this RAM user on the Account Management page of the Model Studio (Bailian) console. Or use the main account's own AccessKey"
+	// aliMintPermission is the RAM action GenerateCLIAccessToken asks of
+	// the key. Neither AliyunTokenPlanReadOnlyAccess nor
+	// AliyunTokenPlanFullAccess lists it, so a RAM user needs a custom
+	// policy (aliMintPolicy); a main account's key has it.
+	aliMintPermission = "modelstudio:GenerateCLIAccessToken"
+	aliMintPolicy     = `{"Version":"1","Statement":[{"Effect":"Allow","Action":"` + aliMintPermission + `","Resource":"*"}]}`
 	// aliTokenTTL is how long a console token is kept before a new one is
 	// made; one the console refuses is made again at once
 	aliTokenTTL = 20 * time.Minute
@@ -294,14 +318,23 @@ func aliMintToken(ctx context.Context, ak, sk string, site aliSite, now time.Tim
 		CliAccessToken string `json:"cliAccessToken"`
 		Code           string `json:"Code"`
 		Message        string `json:"Message"`
+		// what RAM refused, on NoPermission
+		AccessDeniedDetail struct {
+			AuthAction string `json:"AuthAction"`
+		} `json:"AccessDeniedDetail"`
 	}
 	_ = json.Unmarshal(raw, &r)
 	if tok := strings.TrimSpace(r.CliAccessToken); tok != "" && res.StatusCode < 300 {
 		return tok, nil
 	}
 	switch {
-	case r.Code != "" || r.Message != "":
+	case r.Code == "NoPermission" || strings.HasPrefix(r.Code, "Forbidden.RAM") || r.AccessDeniedDetail.AuthAction != "":
+		// the key is good; RAM holds the action back (@ZDegress on X)
+		return "", aliNoPermission(r.Code, r.AccessDeniedDetail.AuthAction)
+	case aliKeyRefused(r.Code):
 		return "", fmt.Errorf("Alibaba Cloud %s: %s %s; %s", aliACSAction, r.Code, r.Message, aliKeyHint)
+	case r.Code != "" || r.Message != "":
+		return "", fmt.Errorf("Alibaba Cloud %s: %s %s", aliACSAction, r.Code, r.Message)
 	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
 		return "", fmt.Errorf("Alibaba Cloud %s: %s; %s", aliACSAction, res.Status, aliKeyHint)
 	case res.StatusCode >= 300:
@@ -310,23 +343,72 @@ func aliMintToken(ctx context.Context, ak, sk string, site aliSite, now time.Tim
 	return "", fmt.Errorf("Alibaba Cloud %s gave no token: %s", aliACSAction, volcHead(raw))
 }
 
+// aliKeyRefused says Alibaba's error code is about the AccessKey itself:
+// one it doesn't know, one turned off, or a Secret that doesn't sign.
+func aliKeyRefused(code string) bool {
+	for _, c := range []string{"InvalidAccessKeyId", "InvalidAccessKeySecret", "SignatureDoesNotMatch", "IncompleteSignature", "Forbidden.AccessKeyDisabled", "InvalidSecurityToken"} {
+		if strings.HasPrefix(code, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// aliNoPermission is GenerateCLIAccessToken's NoPermission: the key
+// signed, and RAM doesn't allow it action (aliMintPermission when the
+// reply doesn't name it). The fix is a policy on the RAM user, never
+// another key.
+func aliNoPermission(code, action string) error {
+	policy := aliMintPolicy
+	if code == "" {
+		code = "NoPermission"
+	}
+	if action == "" {
+		action = aliMintPermission
+	} else if action != aliMintPermission {
+		b, _ := json.Marshal(action)
+		policy = strings.Replace(aliMintPolicy, `"`+aliMintPermission+`"`, string(b), 1)
+	}
+	return fmt.Errorf("Alibaba Cloud %s: %s: this AccessKey may not call %s, which a RAM user's AccessKey needs to read the plan's usage (the Token Plan's system policies don't include it). In the RAM console the main account creates a custom policy (Permissions → Policies → Create Policy → JSON) of %s and grants it to this RAM user, beside AliyunTokenPlanReadOnlyAccess and AliyunBSSReadOnlyAccess. Or use the main account's own AccessKey", aliACSAction, code, action, policy)
+}
+
 // aliGateway asks the console's usage API with token and gives the
 // business data of the reply (data.DataV2.data.data).
 func aliGateway(ctx context.Context, token string, site aliSite) ([]byte, error) {
+	u := "https://" + site.gateway + "/cli/api.json?action=" + site.action + "&product=sfm_bailian&api=" + url.QueryEscape(aliUsageAPI)
+	return aliAskUsage(ctx, token, aliConsole{url: u, region: site.region, site: "BAILIAN_ALIYUN", who: "Alibaba Cloud's console", denied: aliRAMHint})
+}
+
+// aliConsole is a console gateway the Token Plan's usage API is asked
+// at: Alibaba Cloud's (aliGateway) or the Qwen AI platform's
+// (qianwen_plan.go), which answer alike.
+type aliConsole struct {
+	url, region string
+	site        string // cornerstoneParam's consoleSite
+	who         string // the console, as an error names it
+	denied      string // what to do when the console says NotAuthorised
+	ua          string // the User-Agent its own client sends, if any
+}
+
+// aliAskUsage posts the usage API's form to the console with token, and
+// gives the reply's business data.
+func aliAskUsage(ctx context.Context, token string, c aliConsole) ([]byte, error) {
 	params, _ := json.Marshal(map[string]any{
 		"Api": aliUsageAPI, "V": "1.0",
 		"Data": map[string]any{"cornerstoneParam": map[string]any{
-			"protocol": "V2", "console": "ONE_CONSOLE", "productCode": "p_efm", "switchUserType": 3, "consoleSite": "BAILIAN_ALIYUN"}},
+			"protocol": "V2", "console": "ONE_CONSOLE", "productCode": "p_efm", "switchUserType": 3, "consoleSite": c.site}},
 	})
-	form := url.Values{"params": {string(params)}, "region": {site.region}}
-	u := "https://" + site.gateway + "/cli/api.json?action=" + site.action + "&product=sfm_bailian&api=" + url.QueryEscape(aliUsageAPI)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader([]byte(form.Encode())))
+	form := url.Values{"params": {string(params)}, "region": {c.region}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader([]byte(form.Encode())))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "*/*")
+	if c.ua != "" {
+		req.Header.Set("User-Agent", c.ua)
+	}
 	res, err := Keyed(http.DefaultClient).Do(req)
 	if err != nil {
 		return nil, err
@@ -337,27 +419,31 @@ func aliGateway(ctx context.Context, token string, site aliSite) ([]byte, error)
 		return nil, err
 	}
 	if res.StatusCode >= 300 {
-		return nil, fmt.Errorf("Alibaba Cloud's console: %s: %s", res.Status, volcHead(raw))
+		return nil, fmt.Errorf("%s: %s: %s", c.who, res.Status, volcHead(raw))
 	}
 	var env struct {
 		Data struct {
 			Success   *bool           `json:"success"`
 			ErrorCode json.RawMessage `json:"errorCode"`
+			ErrorMsg  json.RawMessage `json:"errorMsg"`
 			DataV2    json.RawMessage `json:"DataV2"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(raw, &env) != nil {
-		return nil, fmt.Errorf("Alibaba Cloud's console answered in a form magpie doesn't know: %s", volcHead(raw))
+		return nil, fmt.Errorf("%s answered in a form magpie doesn't know: %s", c.who, volcHead(raw))
 	}
 	if env.Data.Success != nil && !*env.Data.Success && len(env.Data.ErrorCode) > 0 {
 		code := strings.Trim(string(env.Data.ErrorCode), `"`)
 		switch {
 		case strings.Contains(code, "NotLogined"):
 			return nil, errAliNotLogged
-		case strings.Contains(code, "NotAuthorised"), strings.Contains(code, "NotAuthorized"):
-			return nil, fmt.Errorf("Alibaba Cloud's console: %s: this RAM user isn't authorised in Model Studio's workspace; add it there in the Alibaba Cloud console, or use the account's own access key", code)
+		case c.denied != "" && (strings.Contains(code, "NotAuthorised") || strings.Contains(code, "NotAuthorized")):
+			return nil, fmt.Errorf("%s: %s: %s", c.who, code, c.denied)
 		}
-		return nil, fmt.Errorf("Alibaba Cloud's console: %s", code)
+		if msg := strings.TrimSpace(strings.Trim(string(env.Data.ErrorMsg), `"`)); msg != "" && msg != "null" {
+			return nil, fmt.Errorf("%s: %s: %s", c.who, code, msg)
+		}
+		return nil, fmt.Errorf("%s: %s", c.who, code)
 	}
 	// the reply holds it in two envelopes, one less in some replies
 	var node json.RawMessage = env.Data.DataV2

@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/settings"
-	"github.com/yetone/magpie/internal/steady"
 )
 
 // The two times an account the user lets spend its resets by itself
@@ -155,6 +154,48 @@ func SetCodexResetLead(minutes int) error {
 	return settings.Save(s)
 }
 
+// SetCodexResetDays sets the days a reset may have left before it runs
+// out for one to be used by itself, at either time and for every account:
+// at least least and at most most, each from 0 (no bound) to
+// settings.CodexResetDaysLimit, least no more than a most set. Using one
+// by hand is never held to them.
+func SetCodexResetDays(least, most int) error {
+	if least < 0 || most < 0 || least > settings.CodexResetDaysLimit || most > settings.CodexResetDaysLimit {
+		return fmt.Errorf("a reset's days left are from 0 to %d, not %d to %d", settings.CodexResetDaysLimit, least, most)
+	}
+	if most > 0 && least > most {
+		return fmt.Errorf("at least %d days left is more than at most %d", least, most)
+	}
+	s := settings.Load()
+	s.CodexResetDaysLeast, s.CodexResetDaysMost = least, most
+	return settings.Save(s)
+}
+
+// SetCodexResetWait sets how many hours before a used-up week renews by
+// itself no reset is spent for it (settings' CodexResetWait), for every
+// account: from 1 to settings.CodexResetWaitMost, or 0 for never.
+func SetCodexResetWait(hours int) error {
+	if hours < 0 || hours > settings.CodexResetWaitMost {
+		return fmt.Errorf("a used-up week is waited for from 1 to %d hours before it renews, or 0 for never, not %d", settings.CodexResetWaitMost, hours)
+	}
+	s := settings.Load()
+	s.CodexResetWait = hours
+	return settings.Save(s)
+}
+
+// waitsForWeek says whether the reset that runs out at until (nil: never)
+// is kept, not spent by itself, for a used-up week that renews at week:
+// the week renews within the hours set (settings' ResetWait; Steve055s on
+// X) and the reset is still there after it. One that runs out by the
+// renewal is lost unused anyway, so it is spent.
+func waitsForWeek(week, until *time.Time, now time.Time) bool {
+	wait := settings.Shared().ResetWait()
+	if wait <= 0 || week == nil || week.Round(0).Sub(now.Round(0)) > wait {
+		return false
+	}
+	return until == nil || until.After(*week)
+}
+
 var autoReset = autoResets{file: "codex-autoreset.json"}
 
 type autoResets struct {
@@ -167,6 +208,30 @@ type autoResets struct {
 	spent map[string]autoResetSpent
 	// next: by account, when to look again after a look that spent none
 	next map[string]time.Time
+	// The expiring pass and fresh usage reads run independently. Keep a
+	// successful background spend for one expiring-pass interval so a
+	// still-used-up reading cannot have the other path spend again.
+	recentDir string
+	recent    map[string]recentAutoReset
+}
+
+type recentAutoReset struct {
+	at  time.Time
+	why string
+}
+
+// recentSpends is scoped to the settings directory like the weekly
+// ledger. The caller holds a.Lock through the check and the spend.
+func (a *autoResets) recentSpends() map[string]recentAutoReset {
+	if dir := settings.Dir(); a.recentDir != dir || a.recent == nil {
+		a.recentDir = dir
+		a.recent = map[string]recentAutoReset{}
+	}
+	return a.recent
+}
+
+func (s recentAutoReset) withinTick(why string, now time.Time) bool {
+	return s.why == why && now.Sub(s.at) < resetExpiryClose
 }
 
 type autoResetSpent struct {
@@ -198,7 +263,9 @@ func AutoUseCodexReset(ctx context.Context, user string) (ResetOutcome, error) {
 		return ResetOutcome{}, nil
 	}
 	var who string
-	return autoReset.use(user, func(now time.Time) (*time.Time, bool, error) {
+	var week *time.Time
+	fromRead, _ := ctx.Value(weekReadResetKey{}).(bool)
+	return autoReset.use(user, fromRead, func(now time.Time) (*time.Time, bool, error) {
 		var windows []QuotaWindow
 		var resets *ResetCredits
 		var err error
@@ -206,20 +273,37 @@ func AutoUseCodexReset(ctx context.Context, user string) (ResetOutcome, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		return weekUsedUp(windows, now), resets != nil && resets.Count > 0, nil
-	}, func() (ResetOutcome, error) { return useCodexReset(ctx, who, ResetUsedWeek) })
+		week = weekUsedUp(windows, now)
+		return week, resets.anyInDays(now), nil
+	}, func() (ResetOutcome, error) { return spendWeekReset(ctx, who, week) })
+}
+
+// anyInDays says whether r holds a reset that may be used by itself at
+// now (resetInDays). When the list read isn't every reset counted, any
+// held does, and the spend's own read of them decides (spendCodexReset).
+func (r *ResetCredits) anyInDays(now time.Time) bool {
+	if r == nil || r.Count <= 0 {
+		return false
+	}
+	if len(r.Each) != r.Count {
+		return true
+	}
+	return slices.ContainsFunc(r.Each, func(c ResetCard) bool { return resetInDays(c.Until, now) })
 }
 
 // use spends one of user's resets by itself if look finds its week used
 // up (and when that week ends) and a reset held, and none was spent by
 // itself in that week yet; spend spends it.
-func (a *autoResets) use(user string, look func(now time.Time) (week *time.Time, held bool, err error), spend func() (ResetOutcome, error)) (ResetOutcome, error) {
+func (a *autoResets) use(user string, fromRead bool, look func(now time.Time) (week *time.Time, held bool, err error), spend func() (ResetOutcome, error)) (ResetOutcome, error) {
 	key := strings.ToLower(user)
 	asked := time.Now()
 	a.Lock() // one look at a time: those waiting take what it did
 	defer a.Unlock()
 	a.load()
 	now := time.Now()
+	if fromRead && a.recentSpends()[key].withinTick(ResetUsedExpiring, now) {
+		return ResetOutcome{}, nil
+	}
 	if s, ok := a.spent[autoResetAny]; ok && now.Before(s.Until) {
 		return ResetOutcome{}, nil
 	}
@@ -249,7 +333,11 @@ func (a *autoResets) use(user string, look func(now time.Time) (week *time.Time,
 		a.next[key] = now.Add(autoResetWait[true])
 		return out, err
 	}
-	a.spent[key] = autoResetSpent{Until: *week, At: time.Now(), Out: out}
+	at := time.Now()
+	if fromRead {
+		a.recentSpends()[key] = recentAutoReset{at: at, why: ResetUsedWeek}
+	}
+	a.spent[key] = autoResetSpent{Until: *week, At: at, Out: out}
 	a.save()
 	return out, nil
 }
@@ -342,7 +430,7 @@ func (a *autoResets) save() {
 	}
 	b, _ := json.MarshalIndent(a.spent, "", "  ")
 	_ = os.MkdirAll(settings.Dir(), 0o755)
-	if err := steady.WriteFile(a.path, append(b, '\n'), 0o644); err != nil {
+	if err := writeChanged(a.path, append(b, '\n'), 0o644); err != nil {
 		log.Printf("writing what a week's auto-use spent to %s: %v", a.path, err)
 	}
 }

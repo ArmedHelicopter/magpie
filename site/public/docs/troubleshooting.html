@@ -213,6 +213,8 @@
       <tr><th>Error</th><th>Cause</th><th>Fix</th></tr>
       <tr><td>model disabled</td><td>You turned the model off in magpie.</td><td>Turn it on again on its provider.</td></tr>
       <tr><td>model not allowed for the gateway key</td><td>The gateway key is held to some models.</td><td><code>magpie gateway-key models &lt;id&gt;</code> lists or changes them.</td></tr>
+      <tr><td>gateway_key_mcp_only</td><td>The gateway key is for MCP servers only: it may use no model.</td><td><code>magpie gateway-key models &lt;id&gt; all</code>, or pick its models in <span class="ui">Gateway</span> › <span class="ui">Gateway keys</span>.</td></tr>
+      <tr><td>gateway_key_no_mcp</td><td>The gateway key is for models only: it may use no MCP server.</td><td><code>magpie gateway-key mcp &lt;id&gt; all</code>, or pick its MCP servers in the key’s ⋯ menu.</td></tr>
       <tr><td>magpie doesn’t answer the web page …</td><td>A web page called the gateway from a browser.</td><td>List it in <span class="ui">Settings</span> › <span class="ui">Network and sharing</span> › <span class="ui">Web pages</span>, and send a gateway key.</td></tr>
     </table></div>
 
@@ -272,6 +274,7 @@
       <tr><td>Port … is in use by another program: pick another one</td><td>Pick a free port.</td></tr>
       <tr><td>Another magpie serves the gateway at …: set its port there, or quit it first</td><td>Two copies of magpie are running. Quit one.</td></tr>
       <tr><td>Port … is taken by another program, magpie web perhaps: magpie tries again every few seconds</td><td>Find what holds the port, or move the gateway to another.</td></tr>
+      <tr><td>Windows reserves port … for Hyper-V, WSL or Docker</td><td>No program holds it, so netstat shows nothing. Move the gateway to another port, or run <code>net stop winnat</code> then <code>net start winnat</code> as administrator. <code>netsh interface ipv4 show excludedportrange protocol=tcp</code> lists the reserved ranges.</td></tr>
       <tr><td>MAGPIE_ADDR=… sets the gateway’s whole address, host:port: unset it to set the port here</td><td>Unset <code>MAGPIE_ADDR</code>, or change it.</td></tr>
     </table></div>
 
@@ -282,6 +285,7 @@
       <li><b>It can’t reach magpie.</b> Under WSL’s default NAT networking, magpie also serves the gateway at Windows’ address on the WSL network, with a key of its own, and writes that address into the agent’s config. With mirrored networking the agent uses <code>127.0.0.1</code> as on Windows. Windows’ firewall still decides: WSL’s network counts as Public, so allow magpie there if the connection is blocked.</li>
       <li><b>A change doesn’t show.</b> An agent in WSL reads its config at start-up: restart it there.</li>
     </ul>
+    <p>An agent that magpie marks <span class="ui">Apply again</span> or <span class="ui">How to fix</span>: see <a href="/docs/agent-drift">When an agent stops going through magpie</a>.</p>
 
     <h2 id="lan"><a class="anchor" href="#lan">From another computer on the network</a></h2>
     <p>By default the gateway answers only this computer. To use it from another: <span class="ui">Settings</span> › <span class="ui">Network and sharing</span> › <span class="ui">Share on local network</span>. The other computer sends a gateway key from the <span class="ui">Gateway</span> page’s <span class="ui">Gateway keys</span>.</p>
@@ -296,6 +300,8 @@
     <p>Command Code, Cursor, Devin, Factory, Grok, Kiro, Xiaomi MiMo, Qoder, WorkBuddy, ZCode and Zed are no longer built into magpie. Each is served by a community plugin that does the same job. Accounts added before still need to move to the plugin, and nothing serves them until they do.</p>
     <ul><li><b>Fix:</b> a line over the Providers list says “… built-in subscription is retired, and its accounts haven’t moved to its plugin yet”. Press <span class="ui">Move to the plugin</span>: magpie installs the plugin and checks each account. Moving keeps your accounts, models and agents as they are. magpie also moves them by itself, and installing the plugin from the <span class="ui">Plugins</span> page does too.</li></ul>
     <p>An error after the move comes from the plugin, which does the sign-in, models and requests.</p>
+
+    <p><a href="/docs/mirrors">Mirrors in China: faster magpie plugin, Bun and update downloads</a></p>
 
     <h2 id="faq"><a class="anchor" href="#faq">FAQ</a></h2>
     <h3>Why does magpie answer 502 when the provider is up?</h3>

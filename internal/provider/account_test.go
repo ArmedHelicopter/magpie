@@ -19,6 +19,7 @@ import (
 
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/codexcat"
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/testenv"
 )
 
@@ -88,6 +89,15 @@ func isolate(t testing.TB) {
 	t.Cleanup(func() { downloadClaudeCode = oldDownload })
 	// the machine's own devin, if it has one, is no test's
 	DevinExecutable = func() string { return "" }
+	// nor the login shell's Gemini key (agy's, import_agy.go)
+	oldAgyEnv := agyLoginEnv
+	agyLoginEnv = func(string) string { return "" }
+	t.Cleanup(func() { agyLoginEnv = oldAgyEnv })
+	// nor agy's keyring entry (#1908): a test switching agy's account
+	// gets a stand-in of its own, never the system's
+	oldAgyKeyring := agyKeyringHere
+	agyKeyringHere = func() (agyKeyring, error) { return nil, errors.New("no system keyring in tests") }
+	t.Cleanup(func() { agyKeyringHere = oldAgyKeyring })
 	forgetClaudeCredential()
 	forgetClaudeStatus()
 	devinStatus.forget()
@@ -117,6 +127,9 @@ func isolate(t testing.TB) {
 	codexSavedAsked.Lock()
 	codexSavedAsked.m = map[string]time.Time{}
 	codexSavedAsked.Unlock()
+	// nor which Codex sign-in another test's ChatGPT API account was found
+	// to be (siwcTwin)
+	forgetSIWCTwins()
 	t.Cleanup(func() {
 		claudeKeychain, claudeBase, claudeExecutable = oldKeychain, oldBase, oldExe
 		DevinExecutable = oldDevin
@@ -325,8 +338,21 @@ func claudeHome(t *testing.T) string {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	// a plugin host is this test's HOME's: one an earlier test left up
+	// would answer a sign-out in that test's files, not these (#6761), so
+	// none is up before, and the one this test starts ends with it
+	stopPluginHost()
+	t.Cleanup(stopPluginHost)
 	forgetClaudeCredential()
 	return home
+}
+
+// stopPluginHost stops a plugin host that is up, so the next call starts
+// one under the HOME it is made in.
+func stopPluginHost() {
+	if plugin.Running() {
+		plugin.Restart()
+	}
 }
 
 func TestClaudeAccountIsProvider(t *testing.T) {

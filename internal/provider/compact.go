@@ -129,12 +129,16 @@ func catalogID(id string) string {
 }
 
 func compactSet(s settings.Settings, id string, find func(string) (Group, []Member, bool)) int {
-	if len(s.ModelCompacts) == 0 {
-		return 0
-	}
 	id = catalogID(id)
 	if strings.HasPrefix(id, GroupPrefix) {
-		_, ms, _ := find(id)
+		g, ms, _ := find(id)
+		// the group's own, before what its members say
+		if g.Compact > 0 {
+			return g.Compact
+		}
+		if len(s.ModelCompacts) == 0 {
+			return 0
+		}
 		least := 0
 		for _, m := range ms {
 			if n := compactOf(s, m.Provider.ID, entryModel(m)); n > 0 && (least == 0 || n < least) {
@@ -142,6 +146,9 @@ func compactSet(s settings.Settings, id string, find func(string) (Group, []Memb
 			}
 		}
 		return least
+	}
+	if len(s.ModelCompacts) == 0 {
+		return 0
 	}
 	pid, model, ok := strings.Cut(id, "/")
 	if !ok {
@@ -255,6 +262,39 @@ func SetAgentCompact(agent string, c *settings.AgentCompact) error {
 			s.AgentCompacts = map[string]settings.AgentCompact{}
 		}
 		s.AgentCompacts[agent] = n
+	}
+	if err := settings.Save(s); err != nil {
+		return err
+	}
+	catalog.Touched()
+	return nil
+}
+
+// SetAgentCompactPct has an agent of settings.CompactPctAgents compact at
+// pct percent of its window (settings.AgentCompactPcts); 0 takes it away,
+// and the agent compacts where it does by default again.
+func SetAgentCompactPct(agent string, pct int) error {
+	if !slices.Contains(settings.CompactPctAgents, agent) {
+		return errorf("%q takes no percent of its window to compact at", agent)
+	}
+	if pct < 0 || pct > 100 {
+		return errorf("a compaction threshold is a percent from 1 to 100, not %d", pct)
+	}
+	s := settings.Load()
+	if s.AgentCompactPcts[agent] == pct {
+		return nil
+	}
+	s.AgentCompactPcts = maps.Clone(s.AgentCompactPcts)
+	if pct == 0 {
+		delete(s.AgentCompactPcts, agent)
+	} else {
+		if s.AgentCompactPcts == nil {
+			s.AgentCompactPcts = map[string]int{}
+		}
+		s.AgentCompactPcts[agent] = pct
+	}
+	if len(s.AgentCompactPcts) == 0 {
+		s.AgentCompactPcts = nil
 	}
 	if err := settings.Save(s); err != nil {
 		return err

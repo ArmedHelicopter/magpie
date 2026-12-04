@@ -3,7 +3,8 @@
    played by the gateway's own trace. */
 .rt { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px 12px; margin: 0 0 18px; }
 .rt-top { display: flex; flex-direction: column; gap: 3px; }
-.rt-what { font-size: 13px; color: var(--muted); }
+.rt-toprow { display: flex; align-items: flex-start; gap: 8px; }
+.rt-what { font-size: 13px; color: var(--muted); flex: 1; min-width: 0; }
 .rt-what b { color: var(--fg); font-weight: 600; }
 .rt-mode { margin: 0; font-size: 12.5px; color: var(--fg-2); line-height: 1.45; }
 /* the agents' and magpie's columns at least 124px, and as wide as their
@@ -54,6 +55,11 @@
 .rt-flier .wing.far { animation-delay: -.03s; }
 @keyframes rtflap { 0%, 100% { transform: scaleY(1); } 55% { transform: scaleY(-.62) skewX(-8deg); } }
 .rt-flier .rt-lift { animation: rtcome .3s ease-out; transition: transform .45s cubic-bezier(.3, 0, .2, 1), opacity .45s; }
+/* motion reduced: the magpie only fades in and out, wings still (opacity alone) */
+.rt-flier.calm .wing { animation: none; }
+.rt-flier.calm .rt-lift { animation: rtfade .2s cubic-bezier(.23, 1, .32, 1); transition: opacity .25s cubic-bezier(.23, 1, .32, 1); }
+.rt-flier.calm.away .rt-lift { transform: none; opacity: 0; }
+@keyframes rtfade { from { opacity: 0; } }
 .rt-flier.away .rt-lift { transform: translate(14px, -16px) scale(.8); opacity: 0; }
 @keyframes rtcome { from { transform: translate(-6px, -10px) scale(.85); opacity: 0; } }
 .rt-srcs { position: relative; z-index: 1; min-width: 0; display: grid; gap: 10px; }
@@ -65,6 +71,13 @@
 .rt-node .rt-ic .ic img, .rt-node .rt-ic .ic svg { width: 26px; height: 26px; }
 .rt-node b { font-size: 13px; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-node small { font-size: 11px; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* an agent's model, and the effort it went at after it: the model gives
+   way to the effort */
+.rt-src small { display: flex; justify-content: center; gap: 4px; }
+.rt-src small .m { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rt-src small .ef { flex: none; }
+.rt-src small .ef:empty { display: none; }
+.rt-src small .ef::before { content: "·"; margin-right: 4px; }
 .rt-hub { border-color: var(--fg); box-shadow: 0 0 0 4px var(--card-2); }
 .rt-hub i { font-style: normal; font-size: 10.5px; font-weight: 560; margin-top: 5px; padding: 1px 8px; border-radius: 999px; background: var(--fg); color: var(--card); }
 .rt-hub.tick, .rt-src.tick { animation: rttick .4s ease-out; }
@@ -118,10 +131,14 @@
 .rt-accts li:not(.rt-sub) > b > * { flex: none; }
 .rt-accts li:not(.rt-sub) > b > span:not(.ic) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rt-accts li:not(.rt-sub) > b > span.who { flex-shrink: 100; } /* the name first, the plan after it */
-.rt-accts li:not(.rt-sub) > b > span:not(.ic):not(.who):not(:empty) { margin-left: .3em; }
+.rt-accts li:not(.rt-sub) > b > span:not(.ic):not(.who):not(.prov):not(:empty) { margin-left: .3em; }
+/* a key's row: its provider's name heads it and keeps its room; the key's
+   name follows, muted */
+.rt-accts li.keyled:not(.rt-sub) > b > span.who { margin-left: .3em; }
 .rt-accts li:not(.rt-sub) > b > .ic { align-self: center; }
 .rt-accts b > span:not(.ic) { font-weight: 450; color: var(--muted); }
-.rt-accts b > span.who { color: var(--fg); font-weight: 560; }
+.rt-accts b > span.who, .rt-accts li.keyled b > span.prov { color: var(--fg); font-weight: 560; }
+.rt-accts li.keyled b > span.who { color: var(--muted); font-weight: 450; }
 .rt-accts b .ic { display: inline-flex; width: 16px; height: 16px; margin-right: 7px; vertical-align: -3px; }
 .rt-accts b .ic img, .rt-accts b .ic svg { width: 16px; height: 16px; }
 .rt-accts b .fb { margin-left: 6px; font-size: 10.5px; font-weight: 560; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
@@ -135,13 +152,20 @@
 /* the session an account answers (connor_yang on Discord): one line cut
    short, also where a narrow stage lets the status wrap */
 .rt-accts em .ses { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
-.rt-accts .bar { grid-column: 2 / 4; height: 3px; border-radius: 2px; background: var(--card-2); overflow: hidden; }
-.rt-accts .bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--muted); transition: width .4s; }
+/* an account's bar is Usage's .quota-track (app.css), its colours the
+   same in either theme (normalcoder_ on X: grey and black here, blue
+   there); only its size and place are the stage's */
+.rt-accts .bar { grid-column: 2 / 4; height: 3px; }
+.rt-accts .bar i { width: 0; transition: width .4s; }
 .rt-accts li.nobar .bar { display: none; }
+/* an account's every window, under its status: name, what is used or left,
+   when it starts again; wraps, never cut short */
+.rt-accts li > .wins { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 11px; line-height: 16px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rt-accts li > .wins:empty { display: none; }
+.rt-accts li > .wins b { font-weight: 450; color: var(--fg-2); }
 .rt-accts .dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--muted); }
 .rt-accts li.on { border-color: var(--fg); }
 .rt-accts li.on em { color: var(--fg); }
-.rt-accts li.on .bar i { background: var(--fg); }
 .rt-accts li.on .dot { background: var(--fg); border-color: var(--fg); }
 /* A live dot's pulse: a disk 6px wider all round grows from the dot and
    fades. It moves by transform and opacity, on the compositor: as a
@@ -186,8 +210,26 @@
 .rt-accts li.rt-fold:focus { outline: none; }
 .rt-accts li.rt-fold:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
 .rt-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px 20px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); }
-.rt-cap { flex: 1 1 20em; margin: 0; min-height: 3em; display: flex; align-items: center; font-size: 13px; line-height: 1.45; color: var(--fg); }
+.rt-cap { flex: 1 1 20em; margin: 0; min-height: 54px; display: flex; align-items: center; font-size: 13px; line-height: 1.45; color: var(--fg); }
 .rt-cap.in { animation: rtin .4s ease-out; }
+/* a try's answer in the caption (answered): who, model and effort over
+   its figures, each in a column of its own whatever the others say, as
+   the counts beside it are (Puremilk_chun on X) */
+.rt-done { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px 14px; }
+.rt-done > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-done > .who { grid-column: span 2; font-size: 12px; line-height: 17px; font-weight: 560; }
+.rt-done > .mdl { grid-column: span 2; font-size: 12px; line-height: 17px; color: var(--fg-2); }
+.rt-done > .effort-of { font-size: 12px; line-height: 17px; color: var(--muted); }
+.rt-done > .fig { display: flex; flex-direction: column; font-size: 11px; line-height: 14px; color: var(--muted); }
+.rt-done > .fig > * { overflow: hidden; text-overflow: ellipsis; }
+.rt-done > .fig b { font-size: 15px; line-height: 19px; font-weight: 650; letter-spacing: -.01em; color: var(--fg); font-variant-numeric: tabular-nums; }
+.rt-done > .fig b small { line-height: 0; font-size: 11px; font-weight: 500; letter-spacing: 0; color: var(--fg-2); }
+/* a narrow stage (max720, set by client.js): three to a line, in the
+   same places on every answer */
+:where(.rt.max720) .rt-done { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+:where(.rt.max720) .rt-done > .who { grid-column: span 2; }
+:where(.rt.max720) .rt-done > .mdl { grid-column: 1 / -1; grid-row: 2; }
+.rt-done > .fig.none b { color: var(--faint); font-weight: 400; }
 @keyframes rtin { from { opacity: 0; transform: translateY(4px); } }
 .rt-stats { display: flex; gap: 18px; font-size: 11px; color: var(--muted); }
 .rt-stats > span { display: flex; flex-direction: column; }
@@ -279,10 +321,23 @@
 :is(#view-routing, #view-groups) .row-head { margin: 14px 0 6px; padding: 0 2px; gap: 0; }
 :is(#view-routing, #view-groups) .row-head .note { font-size: 11px; color: var(--faint); margin-left: 8px; }
 #view-routing .row-head .rt-livedot + .note { margin-left: 8px; }
+/* the note gives way first: with Routing groups ›, Settings › and Hide
+   accounts beside it, German ran 38px past a 560px window (#6669) */
+#view-routing > .row-head .note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-gnew { display: inline-flex; align-items: center; gap: 4px; }
+/* the way to the gallery: a globe and its words; the globe alone where
+   the toolbar is tight (German and Japanese ran past a 560px page) */
+.rt-togallery { display: inline-flex; align-items: center; gap: 5px; }
+.rt-togallery svg { flex: none; }
+:where(.rt-gpage.max720) .rt-togallery > span { display: none; }
+/* the toolbar's Hide plans: every group's quota lines folded */
+.rt-groups.rt-noplans .rt-gquota { display: none; }
 /* the groups page's toolbar: the filter first, then how many */
 .rt-gsec > .row-head:first-child .rt-gfilter { flex: 0 1 300px; width: auto; margin: 0; }
-.rt-gsec > .row-head:first-child .rt-gcount { margin-left: 10px; white-space: nowrap; }
+/* the count gives way first, as Routing's note does (#6669): with the
+   gallery's globe beside Import, Japanese ran 1px past a 560px page */
+.rt-gsec > .row-head:first-child .rt-gcount { margin-left: 10px; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rt-gsec > .row-head:first-child > .grow ~ * { flex: none; }
 .rt-gsec > .row-head:first-child .rt-gfilter + .rt-gcount { margin-left: 10px; }
 /* its buttons on the right apart, so one's hover never meets the next,
    and New group, the filled one, a little further */
@@ -292,7 +347,7 @@
 .rt-gsec > .row-head:first-child .rt-gback { flex: none; margin-right: 8px; white-space: nowrap; }
 body.side-nav #view-groups:not(.rt-gfrom) .rt-gback { display: none; }
 /* the settings for every group, a card under the list */
-.rt-gset > :is(.rt-gfound, .rt-gnames, .rt-gdef) { padding: 12px 14px; }
+.rt-gset > :is(.rt-gfound, .rt-gnames, .rt-gdef, .rt-gone) { padding: 12px 14px; }
 .rt-gset > :is(.rt-gnames, .rt-gdef) { border-top: 1px solid var(--line-2); }
 /* an email, hidden: stand-in letters of its shape, softly blurred —
    coming in out of focus when asked for */
@@ -308,7 +363,10 @@ body.side-nav #view-groups:not(.rt-gfrom) .rt-gback { display: none; }
    few accounts'. Only where the requests' column still keeps each request
    on one line (wider than 760px, see below): narrower, one column of
    one-line requests reads better than two with each request on three
-   (#860, huoranxuanyuan). Where the page is 1150px wide or more. Kept to
+   (#860, huoranxuanyuan). Where the page is 1150px wide or more and the
+   requests, tried beside, keep their numbers on one line (sideFit in
+   client.js: normalcoder_ on X saw a wider window put each request on two
+   lines where a narrower one kept it on one). Kept to
    28%, no more than 360px: in a page kept to 1200px the accounts had room
    to spare while the requests' models were cut (#1926, hibaliqya-yonma) */
 :where(.rt-more.min1150) .rt-cols { grid-template-columns: minmax(0, 1fr) clamp(260px, 28%, 360px); }
@@ -433,6 +491,8 @@ button.rt-session { cursor: pointer; }
 .rt-purpose.open svg { transform: rotate(180deg); }
 .rt-metric-pick { display: inline-flex; align-items: center; gap: 3px; height: 24px; margin-left: 6px; }
 .rt-metric-pick.open svg { transform: rotate(180deg); }
+.rt-depth { display: inline-flex; align-items: center; gap: 5px; flex: none; margin: -3px -7px -3px 0; }
+.rt-depth svg { flex: none; }
 .rt-fold-all { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; margin-left: 2px; }
 .pop.proto-menu.rt-metric-menu { width: 190px; max-width: calc(100vw - 16px); background: var(--card); }
 .rt-metric-menu .pm-item { align-items: center; }
@@ -475,6 +535,13 @@ button.rt-session { cursor: pointer; }
 :where(.rt-more:not(.min1150)) .rt-pgrp.long, .rt-cols.solo .rt-pgrp.long { break-inside: auto; }
 :where(.rt-more:not(.min1150)) .rt-pgrp.long > *, .rt-cols.solo .rt-pgrp.long > * { break-inside: avoid; }
 :where(.rt-more:not(.min1150)) .rt-pgrp.long > .rt-prov, .rt-cols.solo .rt-pgrp.long > .rt-prov { break-after: avoid; }
+/* placed by client.js (packActs) in the columns CSS columns would have
+   them in: CSS columns balanced every row again on each layout, and a
+   window resized over many accounts stuttered (lexrus on X) */
+:where(.rt-more:not(.min1150)) .rt-acts.packed, .rt-cols.solo .rt-acts.packed { columns: auto; position: relative; box-sizing: content-box; height: var(--acts-h, auto); }
+:where(.rt-more:not(.min1150)) .rt-acts.packed > *, .rt-cols.solo .rt-acts.packed > * { position: absolute; left: var(--px, 0); top: var(--py, 0); width: calc(100% / var(--acols, 1)); }
+:where(.rt-more:not(.min1150)) .rt-acts.packed > .long, .rt-cols.solo .rt-acts.packed > .long { height: var(--part-h, auto); }
+:where(.rt-more:not(.min1150)) .rt-acts.packed > .long > *, .rt-cols.solo .rt-acts.packed > .long > * { position: absolute; left: var(--px, 0); top: var(--py, 0); width: 100%; }
 .rt-cols.solo { grid-template-columns: minmax(0, 1fr); }
 .rt-reqs.none { display: block; background: none; border-color: transparent; }
 .rt-reqs.none .empty-state { padding: 14px 12px 18px; font-size: 12px; line-height: 1.6; }
@@ -540,6 +607,25 @@ button.rt-session { cursor: pointer; }
    figure of its own, the rest of it on hover */
 .rt-act .wins { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); font-size: 11px; font-variant-numeric: tabular-nums; }
 .rt-act .wins span + span { margin-left: 12px; }
+/* every window of a subscription account, a line each, alike on every
+   row (zwm_vincent on X): short name, bar, used or left, reset, in
+   columns that start at one place down the list */
+.rt-act .wq { display: grid; font-size: 11px; line-height: 17px; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+.rt-act .wq > div { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; }
+.rt-act .wq span { min-width: 0; }
+/* each part no wider than its row (lexrus on X: a width the provider's
+   widest window asked for, wider than a column, ran the reset over the
+   column beside); one wider than the row goes on a line of its own and
+   breaks between its words there, in full */
+.rt-act .wq .k { flex: 0 0 min(var(--wk, 3ch), 100%); overflow-wrap: anywhere; }
+.rt-act .wq .b { flex: 0 0 28px; }
+.rt-act .wq .v { flex: 0 0 auto; min-width: min(var(--wv, 0px), 100%); max-width: 100%; }
+.rt-act .wq .r { flex: 1 0 auto; min-width: min(var(--wr, 0px), 100%); max-width: 100%; text-align: right; }
+.rt-act .wq .k, .rt-act .wq .r { color: var(--muted); }
+.rt-act .wq .quota-track { height: 3px; }
+/* rows too narrow for a bar beside what is used (slim, set by
+   client.js): the figures alone */
+.rt-acts:where(.slim) .wq .b { display: none; }
 .rt-act .tally { display: flex; gap: 0 10px; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .rt-act .tally > span { flex: none; }
 .rt-act .tally > span:last-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -554,9 +640,8 @@ button.rt-session { cursor: pointer; }
 /* under the cell, in its bottom padding: every cell keeps its height. In
    the flow, not absolute: Chromium put an absolute bar of a row in a
    column's unbroken block (.rt-lead) over the row above it */
-.rt-act .bar { height: 2px; margin: 2px 0 -4px; border-radius: 2px; background: var(--card-2); overflow: hidden; }
+.rt-act .bar { height: 2px; margin: 2px 0 -4px; }
 .rt-act:has(> .bar) { padding-bottom: 8px; }
-.rt-act .bar i { display: block; height: 100%; border-radius: 2px; background: var(--muted); }
 /* a provider's keys summed up in one row (#1319), opened to each */
 .rt-act.rt-keys { cursor: pointer; user-select: none; }
 .rt-act.rt-keys .chev { display: inline-flex; align-self: center; margin-left: auto; color: var(--muted); transition: transform .2s; }
@@ -597,6 +682,16 @@ button.rt-session { cursor: pointer; }
    of logos in, spilling it over the card's left edge onto the name (ARNO
    on Discord) */
 .rt-group .rt-ghandle.ag-handle { position: relative; align-items: center; justify-content: center; width: auto; min-width: 24px; height: 24px; padding: 0 3px; }
+/* every row's logos in one cell as wide as the widest stack (three discs
+   and a "+N", 68px), from its left edge, so each name and line under it
+   starts at one x whatever the row's logos; at the top of the row, the
+   discs' top on the name's letters, not centred on a row of four or five
+   lines (the owner, 11-22: 这个排版布局是正确的吗？) */
+.rt-group > .ics { align-self: flex-start; align-items: flex-start; width: 68px; justify-content: flex-start; margin-top: 4px; }
+.rt-group > .rt-ghandle.ag-handle { width: 74px; padding-top: 2px; align-items: flex-start; justify-content: flex-start; margin-top: 2px; }
+/* a group magpie found has no switch: its tags and Edit keep the place
+   they have in a row with one (the switch's 32px and the gap before it) */
+.rt-group > button.text:last-child { margin-right: 44px; }
 .rt-group .rt-ghandle::before { content: ""; position: absolute; left: -7px; top: 50%; width: 5px; height: 11px; margin-top: -5.5px; background: radial-gradient(circle, var(--muted) .9px, transparent 1.2px) 0 0 / 3.5px 3.75px; opacity: 0; transition: opacity .15s; }
 .rt-group:is(:hover, .dragging) .rt-ghandle::before, .rt-group .rt-ghandle.open::before { opacity: 1; }
 /* apart: Safari before 15.4 drops a whole selector list with :focus-visible in it */
@@ -626,6 +721,26 @@ button.rt-session { cursor: pointer; }
 .rt-gedit .fallback:not(.rt-rules) > .fbl:not(.sorting) > .fbrow > .n, .rt-gaccts > .fbrow > .n { user-select: text; -webkit-user-select: text; }
 .rt-group .rt-gnote { margin-top: 1px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rt-group .mem { margin-top: 2px; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* a member reads as one piece, its provider quiet and its model after,
+   so the list's own comma or arrow is what parts one from the next
+   (tmr11235 on X) */
+.rt-group .mem .mn { color: var(--fg-2); }
+.rt-group.disabled .mem .mn { color: inherit; }
+/* a provider's plan, once Show plans is on (groupQuota, chen2652 on
+   Discord): its name, a bar as long as what is left, and the figure,
+   each in a column of the same width on every row, so the bars stand in
+   one column down the page; a dotted leader takes the eye from a short
+   name to its bar. The bar is hollow where used, quieter than the
+   group's name above it. */
+/* (shown only: display grid would undo Hide plans' display none) */
+.rt-groups:not(.rt-noplans) .rt-group .mem.rt-gplan { display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 112px) minmax(0, 1fr); align-items: center; column-gap: 8px; }
+.rt-gplan .pv { display: flex; align-items: center; min-width: 0; }
+.rt-gplan .pv .n { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gplan .pv::after { content: ""; flex: 1 1 0; min-width: 6px; margin-left: 6px; border-bottom: 1px dotted var(--line-2); transform: translateY(2px); }
+.rt-gplan .rt-pbar { display: block; height: 6px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--line-2); overflow: hidden; }
+.rt-gplan .rt-pbar i { display: block; height: 100%; border-radius: inherit; background: var(--fg-2); opacity: .5; }
+.rt-gplan .rt-pbar.none { visibility: hidden; }
+.rt-gplan .fig { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* a pattern the group finds models by, and how many it matches now */
 .rt-group .mem.pat code, .rt-pats code { font: var(--code-style, normal) 500 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); }
 .rt-group .mem.pat.none, .rt-pats .fbrow.none small { color: var(--amber); }
@@ -665,19 +780,16 @@ button.rt-session { cursor: pointer; }
 .rt-goffbox { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; }
 .rt-goffwhy { flex: 1 1 260px; min-width: 0; font-size: 12px; line-height: 1.5; color: var(--fg-2); }
 .rt-goffon { flex: none; }
-.rt-gfound, .rt-gnames, .rt-gdef { display: flex; align-items: center; gap: 12px; padding: 2px 4px 4px; }
-.rt-gfound .txt, .rt-gnames .txt, .rt-gdef .txt { flex: 1; min-width: 0; display: grid; gap: 2px; }
-.rt-gfound b, .rt-gnames b, .rt-gdef b { font-size: 12.5px; font-weight: 600; }
-.rt-gfound small, .rt-gnames small, .rt-gdef small { font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+.rt-gfound, .rt-gnames, .rt-gdef, .rt-gone { display: flex; align-items: center; gap: 12px; padding: 2px 4px 4px; }
+.rt-gfound .txt, .rt-gnames .txt, .rt-gdef .txt, .rt-gone .txt { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.rt-gfound b, .rt-gnames b, .rt-gdef b, .rt-gone b { font-size: 12.5px; font-weight: 600; }
+.rt-gfound small, .rt-gnames small, .rt-gdef small, .rt-gone small { font-size: 11.5px; line-height: 1.45; color: var(--muted); }
 /* the names setting's three choices go under its words when it is narrow */
 .rt-gnames, .rt-gdef { flex-wrap: wrap; }
-/* the providers kept out of found groups: a text button under the
-   switch's words, its menu the app's */
-.rt-gfound .rt-skip-pick { justify-self: start; display: inline-flex; align-items: center; gap: 3px; max-width: 100%; height: 22px; margin-left: -7px; font-size: 11.5px; }
-.rt-skip-pick span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rt-skip-pick svg { flex: none; opacity: .7; transition: transform .15s var(--ease); }
-.rt-skip-pick.open svg { transform: rotate(180deg); }
-.pop.proto-menu.rt-skip-menu { width: 230px; max-width: calc(100vw - 16px); background: var(--card); }
+/* the providers kept out of found groups: the provider field
+   (provcombo.js) under the switch's words, its name beside it */
+.rt-gfound .rt-skip { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; margin-top: 4px; font-size: 11.5px; color: var(--muted); }
+.rt-gfound .rt-skip .rt-skip-pick { flex: 1 1 200px; max-width: 420px; }
 .rt-gnames .txt, .rt-gdef .txt { flex-basis: 220px; }
 .rt-ghidden { display: flex; align-items: center; padding: 4px 12px 4px 8px; }
 .rt-ghidden .rt-gremoved { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--faint); }
@@ -718,6 +830,7 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit .gsuffix { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .rt-gedit .gsuffix .hint { overflow-wrap: anywhere; }
 .rt-gedit .ctx-wrap input.ctx-in { width: 96px; flex: none; }
+.rt-gedit input.cmp-in { width: 96px; flex: none; }
 .rt-gedit .ctx-wrap input.first-in { width: 64px; }
 .rt-gedit .ctx-wrap .first-unit { margin-left: -2px; color: var(--muted); font-size: 12px; }
 .rt-gedit .ctx-wrap .first-unit[hidden] { display: none; }
@@ -741,8 +854,21 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
   }
   body.web .rt-group .tags { justify-content: flex-start; max-width: none; grid-column: 2 / -1; grid-row: 2; }
   body.web .rt-group > .text { grid-column: 3; grid-row: 1; }
+  body.web .rt-group > button.text:last-child { margin-right: 0; }
   body.web .rt-group .nm { flex-wrap: wrap; }
   body.web .rt-group .mem { white-space: normal; overflow-wrap: anywhere; }
+  /* wrapped, a member moves to the next line whole, cut short only when
+     it is wider than the card */
+  body.web .rt-group .mem .mbr { display: inline-block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+  /* narrow, the name and its figure on one line and the bar under them
+     the card's width, as iOS's storage list: every bar still starts and
+     ends in one place */
+  body.web .rt-groups:not(.rt-noplans) .rt-group .mem.rt-gplan { grid-template-columns: minmax(min(7em, 45%), 1fr) minmax(0, auto); grid-template-areas: "pv fig" "bar bar"; gap: 3px 6px; margin-top: 6px; }
+  body.web .rt-gplan .pv { grid-area: pv; }
+  body.web .rt-gplan .rt-pbar { grid-area: bar; }
+  body.web .rt-gplan .fig { grid-area: fig; text-align: end; white-space: normal; overflow-wrap: normal; }
+  /* how many couldn't be read goes under the figure, the name keeps its room */
+  body.web .rt-gplan .fig .unk { display: block; }
   body.web .rt-pick { height: auto; min-height: 44px; padding: 8px; font-size: 12.5px; }
   body.web .rt-pick { flex-wrap: wrap; }
   body.web .rt-gedit { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; }
@@ -781,6 +907,11 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
    the chips go on a line of their own, right-aligned, rather than past
    the edge; none of them is ever cut */
 .rt-gedit .fallback, .rt-gedit .fallback:not(.rt-rules) .fbl { grid-template-columns: minmax(0, 1fr); }
+/* the rows stack in a column, not a grid: WebKit (the macOS app) sized a
+   grid's row to its member's first line only, so a row whose chips wrapped
+   onto a second line (an account picked, liaobode96 on X) drew that line
+   over the next row, and the last one's under the list */
+.rt-gedit .fallback .fbl:not(:empty) { display: flex; flex-direction: column; }
 /* in :where, so a phone's own row (body.web, above) still wins */
 :where(.rt-gedit .fallback:not(.rt-rules)) .fbrow { flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; }
 :where(.rt-gedit .fallback:not(.rt-rules)) .fbrow .n { flex: 1 1 8em; }
@@ -790,6 +921,10 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit .fbrow .n small { color: var(--muted); font-size: 11.5px; }
 .rt-gedit .fbrow.off .n { color: var(--muted); text-decoration: line-through; }
 .rt-gedit .fbrow .rt-mon { transform: scale(.85); }
+/* stacked subgroup logos share a slot with every member's logo, so the
+   names line up; lists with only lone logos keep their compact spacing */
+.rt-gedit .rt-mrow > .lg { display: inline-flex; align-items: center; flex: none; }
+.rt-gedit .rt-mstacks > .rt-mrow > .lg { width: 68px; }
 /* a named member's number is its handle: the grip beside it shows on
    hover, dragged or from the keyboard only, as on the groups' cards */
 .rt-gedit .fbrow .rt-mhandle.ag-handle { position: relative; width: 18px; height: 22px; margin: 0 -2px; font: inherit; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -800,6 +935,10 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit .fbl.sorting { user-select: none; -webkit-user-select: none; }
 .rt-gedit .fbl.sorting > .fbrow { transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
 .rt-gedit .fbl.sorting .rt-mhandle { cursor: grabbing; }
+/* a member's row drags from its room around the words too */
+.rt-gedit .fbrow.rt-mrow { cursor: grab; touch-action: pan-y; }
+.rt-gedit .fbrow.rt-mrow .n > * { cursor: auto; }
+.rt-gedit .fbl.sorting > .fbrow.dragging { cursor: grabbing; }
 .rt-gedit .fbl > .fbrow.dragging { position: relative; z-index: 2; background: var(--card); box-shadow: 0 6px 18px rgba(20, 22, 30, .12), 0 0 0 1px var(--line); border-radius: 8px; transition: none; }
 @media (prefers-reduced-motion: reduce) { .rt-gedit .fbl.sorting > .fbrow { transition: none; } }
 .rt-gedit .fbrow.muted > :not(.rt-mon):not(.text) { opacity: .45; }
@@ -808,6 +947,18 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 /* a member's weight under By weight (#1910), edited in place */
 .rt-gedit .fbrow .rt-weight { font-variant-numeric: tabular-nums; }
 .rt-gedit .fbrow .rt-weight-in { width: 64px; flex: none; height: 24px; font-size: 12px; padding: 0 6px; }
+/* a member's own Test (#4540): a dot after the word says what its model
+   answered, as a model chip's does on the Providers page (green, a red
+   cross, amber queued), and its title gives the time or the error. The word
+   stays the same while it is asked, so the Up and Remove beside it stay put */
+.rt-gedit .fbrow .rt-mtest { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.rt-gedit .fbrow .rt-mtest[aria-busy="true"] { cursor: default; }
+.rt-gedit .fbrow .rt-mtest .tdot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--faint); }
+.rt-gedit .fbrow .rt-mtest .tdot.ok { background: var(--green); }
+.rt-gedit .fbrow .rt-mtest .tdot.queued { background: var(--amber); }
+.rt-gedit .fbrow .rt-mtest .tdot.bad { background: var(--red); -webkit-mask: var(--x-mark) center / contain no-repeat; mask: var(--x-mark) center / contain no-repeat; border-radius: 0; transform: scale(1.5); }
+.rt-gedit .fbrow .rt-mtest .tdot.wait { animation: rttest .8s linear infinite alternate; }
+@keyframes rttest { to { opacity: .25; } }
 /* a group a member of a group is: it takes no reasoning of its own (its
    models reason as it says, provider.SaveGroup), so its chip names the group
    it follows and opens that group's card instead. It takes the room it needs
@@ -818,6 +969,11 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 /* a group's account choice (Group.Accounts): a long account name ellipsizes */
 .rt-gedit .fbrow .rt-gacct { flex: 0 1 auto; min-width: 0; }
 .rt-gedit .fbrow .rt-gacct > span { overflow: hidden; text-overflow: ellipsis; }
+/* a member's own account: a long address ellipsizes rather than pushing
+   the row past the editor's edge */
+.rt-gedit .fbrow .rt-macct { flex: 0 1 auto; min-width: 0; }
+/* pinned to an account the group's Accounts leave out: never sent */
+.rt-gedit .fbrow .rt-macct.bad { border-style: solid; border-color: var(--amber, var(--muted)); }
 .rt-gedit > .rt-gacc[hidden] { display: none; }
 /* a group bound to gateway keys (Group.Keys): a long key name ellipsizes */
 .rt-gedit > .rt-gkeys[hidden] { display: none; }
@@ -911,6 +1067,14 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-info[hidden] { display: none; }
 .rt-gadds { align-items: center; }
 .rt-pickrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* the classifier's own instructions: a few lines, the ⓘ at the top beside them */
+.rt-cls-promptrow { flex-wrap: nowrap; align-items: flex-start; }
+.rt-cls-prompt, .editor .rt-cls-prompt {
+  flex: 1 1 auto; min-width: 0; box-sizing: border-box; min-height: 62px; margin: 0; padding: 6px 9px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--card); color: var(--fg); font: inherit; line-height: 1.45;
+  resize: vertical; outline: none; overflow-wrap: anywhere;
+}
+.rt-cls-prompt:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .rt-cond {
   display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 999px;
   border: 1px dashed var(--line); background: transparent; color: var(--muted);
@@ -987,10 +1151,23 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 /* the levels a group names for agents (#295): one toggle each */
 .rt-levels { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 6px; }
 .rt-levels[hidden] { display: none; }
+/* each level is picked and unpicked on its own, so it looks like the
+   provider editor's model chips (.mchip.pick): a tick in a place held
+   for it, so the chip keeps its width, and the accent when picked */
+.rt-cond.pick { padding-left: 8px; }
+.rt-cond.pick::before { content: "✓"; font-size: 10px; margin-right: -1px; visibility: hidden; }
+.rt-cond.pick.on { color: var(--accent); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.rt-cond.pick.on::before { visibility: visible; }
 /* the field is the pill: the editor's boxed input (its border and focus ring) stays off it */
 .rt-cond input, .editor .rt-cond input[type="text"], .editor .rt-cond input[type="number"], .editor .rt-cond input:focus { box-shadow: none; border-radius: 0; }
 .editor .rt-cond input:focus-visible { box-shadow: none; border-radius: 0; }
-.rt-cond:focus-within { border-style: solid; border-color: var(--accent); color: var(--fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+/* a pill holding a field shows the field's focus; a button pill only the
+   keyboard's: a click's focus ring, the strongest mark in the row, stayed
+   on the chip last clicked, a chip just turned off too, and read as the
+   one picked (connor_yang on Discord). Two rules: Safari before 15.4
+   drops a whole list that names :focus-visible */
+span.rt-cond:focus-within { border-style: solid; border-color: var(--accent); color: var(--fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+button.rt-cond:focus-visible { border-style: solid; border-color: var(--accent); color: var(--fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .rt-cond input, .editor .rt-cond input[type="text"], .editor .rt-cond input[type="number"] { width: 7ch; height: 20px; padding: 0 2px; border: 0; background: transparent; color: inherit; font: inherit; font-variant-numeric: tabular-nums; outline: none; -moz-appearance: textfield; }
 .rt-cond input::-webkit-outer-spin-button, .rt-cond input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .rt-rwarn { color: var(--amber, var(--muted)); font-size: 11.5px; }
@@ -1122,6 +1299,81 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gimport-done { font-size: 12.5px; font-weight: 600; }
 .rt-gimport-missing, .rt-gimport-note { font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
 .rt-gimport-missing { color: var(--danger, #d66); }
+/* a shared group's preview: each member, and what it becomes here */
+.rt-gimp-hd { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.rt-gimp-hd b { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.rt-gimp-page { font-size: 12px; color: var(--accent); text-decoration: none; flex: none; }
+.rt-gimp-list { display: grid; gap: 2px; }
+.rt-gimp-m { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 26px; font-size: 12px; }
+.rt-gimp-m .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
+.rt-gimp-m.out .dot { background: var(--faint); }
+.rt-gimp-m .from { min-width: 0; max-width: 45%; color: var(--muted); font-family: var(--code-font, var(--code)); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gimp-m .to-arrow { color: var(--muted); flex: none; }
+.rt-gimp-m .to.none, .rt-gimp-m.out .rt-gimp-pick { color: var(--muted); }
+.rt-gimp-pick { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; }
+.rt-gimp-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the groups others shared on usemagpie.ai, a page of their own (galSec) */
+.rt-gal { display: grid; gap: 10px; min-width: 0; }
+.rt-gal-head { gap: 8px; }
+.rt-gal-head .rt-gal-q { flex: 0 1 240px; width: auto; min-width: 0; margin: 0; }
+.rt-gal.open .rt-gal-head { display: none; }
+.rt-galpage.max520 .rt-gal-head .rt-gal-q { flex: 1 1 auto; }
+.rt-galpage.max520 .rt-gal-detail { padding: 14px; }
+.rt-gal-body { display: grid; gap: 10px; min-width: 0; transition: opacity .15s ease; }
+.rt-gal-body.busy { opacity: .6; }
+.rt-gal-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+/* each card the same parts in the same places: what it says about itself
+   on top, how it stands here at its foot, the feet of a row level */
+.rt-gal-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; transition: border-color .15s ease; }
+@media (hover: hover) and (pointer: fine) { .rt-gal-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); } }
+.rt-gal-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.rt-gal-card .hd, .rt-gal-detail .hd { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.rt-gal-card .hd b { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.rt-gal-card .by, .rt-gal-detail .by { margin-top: -4px; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gal-card .about { font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.rt-gal-card .mem { font-size: 12px; line-height: 1.45; color: var(--fg-2); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.rt-gal-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-width: 0; font-size: 11.5px; color: var(--muted); }
+.rt-gal-card .rt-gal-facts { margin-top: auto; padding-top: 4px; }
+.rt-gal-facts .here { display: inline-flex; align-items: center; gap: 6px; }
+.rt-gal-facts .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; }
+.rt-gal-facts .here.some .dot { background: var(--amber); }
+.rt-gal-facts .here.all .dot { background: var(--green); }
+.rt-gal-facts .tag { margin-left: auto; }
+.rt-gal-card.none { opacity: .72; }
+.rt-gal-like { display: inline-flex; align-items: center; gap: 3px; flex: none; margin: -2px -4px 0 0; padding: 2px 4px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer; transition: color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
+.rt-gal-like:active { transform: scale(.97); }
+.rt-gal-like.on { color: var(--red); }
+.rt-gal-like.on svg path { fill: currentColor; }
+.rt-gal-none { font-size: 12px; padding: 6px 0; }
+.rt-gal-more { justify-self: center; }
+/* a group opened: what it is, how it routes, its models as they'd be here */
+.rt-gal-dhead { display: flex; align-items: center; height: 26px; }
+.rt-gal-back { white-space: nowrap; }
+.rt-gal-detail { display: grid; gap: 10px; padding: 16px 18px; max-width: 760px; }
+.rt-gal-detail h2 { flex: 1; min-width: 0; margin: 0; font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.rt-gal-detail .by { margin-top: -6px; white-space: normal; }
+.rt-gal-detail .about { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; }
+.rt-gal-how { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0; font-size: 12.5px; }
+.rt-gal-how dt { color: var(--muted); }
+.rt-gal-how dd { margin: 0; }
+.rt-gal-sub { margin-top: 4px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.rt-gal-models .rt-gimp-m.wait .dot { background: var(--line); }
+.rt-gal-models .rt-gimp-m .from { max-width: 50%; }
+.rt-gal-models .rt-gimp-m .to { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gal-detail .acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+/* Import reads as a button where a phone's taps make it 44px tall too */
+.rt-gal-import { padding-inline: 16px; }
+/* under a group its author shared a newer version of */
+/* the words keep their width: a long language puts its buttons on the next line */
+.rt-group .mem.rt-gupdate { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: 12px; white-space: normal; overflow: visible; }
+.rt-group .mem.rt-gupdate > span { flex: 0 1 auto; min-width: min(12em, 100%); overflow-wrap: normal; }
+.rt-group .mem.rt-gupdate > .acts { flex: none; min-width: 0; display: flex; gap: 4px; }
+.rt-gupdate .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
+.rt-gupdate button { padding: 0 4px; font-size: 12px; white-space: nowrap; flex: none; }
+/* Share…: its link, and what goes out */
+.rt-gshare-link { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rt-gshare-link code { min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+.rt-gshare-json { max-height: 220px; margin: 6px 0; padding: 8px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; background: var(--card); font-size: 11px; line-height: 1.4; white-space: pre; }
 .rt-gtpl-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
 .rt-gtpl-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
 .rt-gtpl-card .hd { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -1142,3 +1394,6 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-acts-foot button.text { font-size: 11px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-acts-foot button.text:hover { color: var(--fg); }
 .rt-acts-foot button.text[hidden] { display: none; }
+/* the share sheet's words: the window's own font, across the field */
+.rt-gshare input:not([type]), .rt-gshare textarea { width: 100%; box-sizing: border-box; }
+.rt-gshare textarea { font: inherit; resize: vertical; }

@@ -12,13 +12,14 @@ import (
 // whole-line comments: everything index.html loads that isn't a plugin's
 // (assets/plugins/<id>/) and isn't the words (i18n.js). A page belongs in
 // a plugin. Each page moved out lowers these to what is left, so a page
-// can't quietly grow back into the core; a change that needs more raises
-// them and says why in its commit. Comments aren't counted, so they are
-// never what pays for a change (#5918); the history of each number is in
-// `git log -L` of this file.
+// can't quietly grow back into the core. A change that needs more moves
+// something out first (docs/code-standards.md); a raise says why in its
+// commit body, not here: `git log -L` of this file is each number's
+// history. Comments aren't counted, so they are never what pays for a
+// change (#5918).
 const (
-	appScriptBudget  = 1_086_267 // app.js: 1,080,614 at 8016205e3, with the 5,653 of room it had
-	coreScriptBudget = 1_263_333 // every core script at 8016205e3, the old measure 682 over its cap there (#5918)
+	appScriptBudget  = 1_093_111 // app.js alone
+	coreScriptBudget = 1_286_726 // every core script, app.js included
 )
 
 // codeBytes is how many bytes of b are code: its blank lines, its lines

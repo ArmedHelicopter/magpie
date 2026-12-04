@@ -40,7 +40,6 @@ package gateway
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,8 +106,9 @@ func (s *Server) native(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound, fmt.Sprintf("magpie has no provider %q turned on", id))
 		return
 	}
-	p := *found
-	if !p.IsRemoteMagpie() && isArk(p) && nativeArkPath(r.Method, path) {
+	// on the account or key its agent is set to use (agentHeld)
+	p := nativeAgentAccount(r, *found)
+	if !p.IsRemoteMagpie() && arkMedia(p) && nativeArkPath(r.Method, path) {
 		s.nativeArk(w, r, p, call, fail)
 		return
 	}
@@ -144,8 +144,8 @@ func (s *Server) nativeArk(w http.ResponseWriter, r *http.Request, p provider.Pr
 			return
 		}
 		// as nativeAny's: one the user set to go unmasked goes as written
+		var hits maskHits
 		if !p.SkipsRedaction() {
-			var hits maskHits
 			if err := maskStrings(r.Context(), obj, &hits); err != nil { // fails closed
 				fail(maskStatus(err), err.Error())
 				return
@@ -155,12 +155,13 @@ func (s *Server) nativeArk(w http.ResponseWriter, r *http.Request, p provider.Pr
 				noteMasked(r, "native", hits, string(b), 0, p.ID, model)
 			}
 		}
+		noteChecked(r, p.SkipsRedaction(), hits)
 		body, _ = json.Marshal(obj)
 	}
 	w, done := restoring(w)
 	defer done()
 	ctx := s.metered(p.Via(r.Context()), p, "")
-	at := cmp.Or(strings.TrimRight(p.Base(provider.Responses), "/"), strings.TrimRight(p.Base(provider.Chat), "/")) + "/" + path
+	at := arkRoot(p) + "/" + path
 	if q := r.URL.RawQuery; q != "" {
 		at += "?" + q
 	}
@@ -396,6 +397,7 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 			fail(http.StatusForbidden, msg)
 			return
 		}
+		var hits maskHits
 		if redactionWantedFor(r.Context()) && !p.SkipsRedaction() {
 			var v any
 			dec := json.NewDecoder(bytes.NewReader(body))
@@ -406,7 +408,6 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 			}
 			// the value inside a list, so a lone string is masked as well
 			box := []any{v}
-			var hits maskHits
 			if err := maskStrings(r.Context(), box, &hits); err != nil { // fails closed
 				fail(maskStatus(err), err.Error())
 				return
@@ -424,6 +425,7 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 				noteMasked(r, "native", hits, string(body), 0, p.ID, call.Model)
 			}
 		}
+		noteChecked(r, p.SkipsRedaction(), hits)
 	}
 	if masked {
 		var done func()
@@ -495,8 +497,8 @@ func (s *Server) nativeAny(w http.ResponseWriter, r *http.Request, p provider.Pr
 	}
 	call.Usage = u
 	s.record(*call)
-	appendUsage(r, usage.Record{Operation: "native", Time: start, Agent: call.Agent, Via: call.Via, Provider: p.ID, Host: p.Where(), Model: call.Model, Requested: call.Model, Served: u.Served, Upstream: u.Upstream,
+	appendAdvised(r, usage.Record{Operation: "native", Time: start, Agent: call.Agent, Via: call.Via, Provider: p.ID, Host: p.Where(), Model: call.Model, Requested: call.Model, Served: u.Served, Upstream: u.Upstream,
 		ProviderKeyID: provider.KeyID(p.Key), ProviderKeyName: p.KeyName,
 		Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: u.CacheWrite1h, Reasoning: u.Reasoning,
-		Millis: call.Millis, Status: call.Status, Session: sessionOf(r.Header)})
+		Millis: call.Millis, Status: call.Status, Session: sessionOf(r.Header)}, u)
 }

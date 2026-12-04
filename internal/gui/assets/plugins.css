@@ -75,8 +75,10 @@
 .pm-more { display: inline-flex; align-items: center; gap: 2px; padding: 1px 4px; border: 0; border-radius: 5px; background: none; font: inherit; font-size: 11.5px; color: var(--accent); cursor: pointer; }
 .pm-more:hover { background: var(--accent-soft); }
 .pm-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; padding: 0 2px; }
-.pm-foot .pm-trust { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 11.5px; color: var(--muted); }
-.pm-foot .pm-trust svg { flex: none; color: var(--green); }
+/* the shield is centred on the sentence's first line, which wraps in a
+   narrow window, not on the middle of its lines (app.css .row's rule) */
+.pm-foot .pm-trust { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 11.5px; color: var(--muted); }
+.pm-foot .pm-trust svg { flex: none; margin-top: 2px; color: var(--green); }
 .pm-foot .pm-write { font-size: 12px; }
 @media (max-width: 1180px) {
   .pm-rec, .pm-rec.two { grid-template-columns: 1fr 1fr; }
@@ -92,6 +94,8 @@
 .pm-sechead h3 { margin: 0; font-size: 12.5px; font-weight: 650; }
 .pm-sechead span { font-size: 11.5px; color: var(--muted); }
 .pm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(262px, 1fr)); gap: 10px; }
+/* a long list draws only the rows near the view (plugingrid.js) */
+.pm-grid.pm-virtual { position: relative; }
 .pm-ghnone { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 22px 12px; border-radius: 12px; border: 1px dashed var(--line); font-size: 12px; color: var(--muted); text-align: center; }
 /* what GitHub couldn't give, over the cards it could: a quiet line, its
    reason wrapping anywhere (a URL in it is one long word) */
@@ -120,6 +124,7 @@
 .pm-by { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pm-by > span { overflow: hidden; text-overflow: ellipsis; }
 .pm-verified { display: inline-flex; align-items: center; gap: 3px; color: var(--green); font-weight: 500; }
+.pm-verified svg, .pm-dl svg { flex: none; }
 .pm-sum {
   margin: 0; font-size: 12px; line-height: 1.45; color: var(--fg-2); min-height: 2.9em;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
@@ -251,6 +256,11 @@ body.window .pm-manual { --bleed-l: 16px; }
 .pm-reg-url { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
 .pm-reg-from { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .pm-reg-err { flex-basis: 100%; color: var(--red); }
+/* the field, the folder button and Install: one unit that wraps under the
+   label whole, its field taking what room is left */
+.pm-mrow { flex: 1 1 240px; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.pm-mrow > button { flex: none; }
+.pm-mrow > .pm-minput { flex: 1 1 0; min-width: 0; }
 .pm-minput { flex: 1; min-width: 180px; height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--fg); font: var(--code-style, normal) var(--code-weight, 400) 12px var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); outline: none; }
 .pm-minput:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 /* the system's folder picker, beside the field it fills */
@@ -260,6 +270,8 @@ body.window .pm-manual { --bleed-l: 16px; }
 
 /* Installed */
 .pm-listhead { margin: 0 0 -10px; padding: 0 2px; }
+/* with Discover's kinds and Origin (plugins.js drawInstalled): wraps when narrow */
+.pm-listhead.pm-bar { height: auto; min-height: 26px; }
 /* the plugins with an update, above the list: the sidebar's dot, named */
 .pm-updates { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 9px 10px 9px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 12px; line-height: 1.35; }
 .pm-updates .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -270,8 +282,9 @@ body.window .pm-manual { --bleed-l: 16px; }
 .pm-list .row + .row { border-top: 1px solid var(--line-2); }
 .pm-row .pm-logo { width: 32px; height: 32px; border-radius: 9px; }
 .pm-row .pm-logo .ic { width: 18px; height: 18px; }
-.pm-row .who { flex: 1; min-width: 0; }
-.pm-row .name { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; }
+.pm-row .who { flex: 1 1 150px; min-width: 0; }
+.pm-row .name { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 7px; font-size: 13px; font-weight: 500; }
+.pm-row .name > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pm-row .sub { display: flex; align-items: center; flex-wrap: wrap; gap: 0 2px; margin-top: 2px; font-size: 11.5px; color: var(--muted); }
 .pm-row .sub.bad { color: var(--red); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pm-row .sub .sep { color: var(--faint); }
@@ -288,7 +301,12 @@ body.window .pm-manual { --bleed-l: 16px; }
 .pm-opts-err:empty { display: none; }
 .pm-opts-bar { display: flex; align-items: center; gap: 2px; }
 .pm-opts-bar > span { flex: 1; min-width: 0; font-size: 11.5px; color: var(--muted); }
-.pm-row .val { display: flex; align-items: center; gap: 2px; flex: none; }
+/* a row whose words and buttons don't fit side by side puts the buttons
+   on a line of their own, under the words: the words keep 150px (.who's
+   basis), never a column a character wide that runs down the screen
+   (gandli on X, 12-01: two Use for buttons and Switch off at 390px) */
+.pm-list .row.pm-row { flex-wrap: wrap; row-gap: 4px; }
+.pm-row .val { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 2px; flex: 0 1 auto; max-width: 100%; margin-left: auto; }
 .pm-row.off .who, .pm-row.off .pm-logo { opacity: .5; }
 .pm-foot { display: flex; align-items: center; gap: 8px; padding: 0 4px; font-size: 11px; color: var(--faint); }
 .pm-none { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 44px 16px; text-align: center; }
@@ -366,3 +384,33 @@ body.window .pm-manual { --bleed-l: 16px; }
 .pm-like.on svg path { fill: currentColor; }
 .pm-like:not(:disabled):active { transform: scale(.97); }
 @media (hover: hover) and (pointer: fine) { .pm-like:not(:disabled):hover { background: var(--pill-hover); color: var(--fg); } }
+
+/* Partners (partnerSection): the sponsors whose product is a plugin, a
+   quiet list of rows at the top of Discover, each its logo, its name and
+   tagline, its site and its one button */
+.pm-partners .pm-sechead { align-items: center; }
+.pm-plist { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 2px 12px; padding: 6px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); }
+.pm-prow { min-width: 0; }
+.pm-prow .pm-logo { width: 32px; height: 32px; border-radius: 9px; }
+.pm-prow .pm-logo .ic { width: 18px; height: 18px; }
+.pm-psite { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--faint); cursor: pointer; transition: color .15s ease, background .15s ease; }
+.pm-psite:focus-visible { outline: none; color: var(--fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); }
+@media (hover: hover) and (pointer: fine) {
+  .pm-psite:hover { color: var(--fg); background: var(--pill); }
+}
+
+/* what each version changed (pluginchanges.js, plugins#1736): an update's
+   What's new in its row, a plugin's Changelog on its page; folded */
+.pm-row .pm-chgs { margin: 3px 0 0; }
+.pm-dbody .pm-chgs { margin: 0; }
+.pm-hist:empty { display: none; }
+.pm-chgl { display: grid; gap: 10px; padding: 6px 0 2px; max-height: 300px; overflow: auto; overscroll-behavior: contain; }
+.pm-chgs[open] > .pm-chgl { animation: pm-chg-in .18s cubic-bezier(.23, 1, .32, 1); }
+@keyframes pm-chg-in { from { opacity: 0; transform: translateY(-3px); } }
+@keyframes pm-chg-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .pm-chgs[open] > .pm-chgl { animation-name: pm-chg-fade; } }
+.pm-chg-h { display: flex; align-items: baseline; gap: 8px; }
+.pm-chg-day { font-size: 11px; color: var(--muted); }
+.pm-chg .pm-md { font-size: 12px; line-height: 1.5; margin-top: 2px; }
+.pm-chg .pm-md :is(h3, h4, h5, h6) { font-size: 12px; font-weight: 600; margin: 6px 0 2px; }
+.pm-chg .pm-md > :last-child { margin-bottom: 0; }

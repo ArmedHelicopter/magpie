@@ -110,15 +110,15 @@ const keys = {
 };
 const strings = [
   ...Object.values(keys),
-  "On: a reset is used by itself when this account's week is used up and no other account can answer, one a week at most. The five hours running out never uses one. Click to turn it off.",
+  "On: magpie uses a reset when it sees the week is used up in its own usage read or when a request it routes is refused for the week, one a week at most. The five hours running out never uses one. Click to turn it off.",
   "Off: a used-up week is waited out, and the vendor may start it again sooner; requests go to your other accounts, or are refused with why. Click to turn it on.",
   "On: the reset that runs out first is used {lead} before it does, if this account's windows have been used, or at once when the account is held up until after then. Click to turn it off.",
   "Off: a reset that runs out unused is lost. Click to turn it on.",
   "Auto-use is on: the reset that runs out first is used {lead} before it does, if this account's windows have been used, so what they have left can be used until then and it isn't lost; at once if the account is held up until after then.",
   "Auto-use is off: the reset that runs out first is lost unless it's used by hand before then.",
-  "Auto-use is on for a used-up week: a reset is used by itself when this account's week is used up, before its credits are spent. One about to run out is otherwise lost unless it's used by hand or the week runs out before then.",
-  "On: a reset is used by itself when this account's week is used up and no other account can answer, one a week at most, and the one about to run out is used {lead} before it does, if the account has been used, or at once when the account is held up until after then. Otherwise the five hours running out never uses one. Click to turn it off.",
-  "Off: this account's resets are used only by hand. Turned on, one is used by itself when its week is used up and no other account can answer, one a week at most, and the one about to run out {lead} before it does, if the account has been used, or at once when the account is held up until after then. Otherwise the five hours running out never uses one.",
+  "Magpie uses a reset when it sees the week is used up in its own usage read or when a request it routes is refused for the week. A reset that expires first is lost unless used by hand.",
+  "On: magpie uses a reset when it sees the week is used up in its own usage read or when a request it routes is refused for the week, one a week at most. The five hours running out never uses one. If the account has been used, a reset is also used {lead} before it expires, or at once if the account is held up until after then. Click to turn it off.",
+  "Off: this account's resets are used only by hand. Turned on, magpie uses a reset when it sees the week is used up in its own usage read or when a request it routes is refused for the week, one a week at most. The five hours running out never uses one. If the account has been used, a reset is also used {lead} before it expires, or at once if the account is held up until after then.",
 ];
 // wordsOf: a language's words, from its dictionary when not spelled out here
 async function wordsOf(page, lang) {
@@ -281,6 +281,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await panel.locator(".pq-group .pq-more").click();
       const ptwo = '.pq-autoreset[data-user="two@example.com"]';
       await panel.locator(ptwo).waitFor();
+      // The lifted status can cover the newly shown switch until its
+      // reading time ends, longer than the default click timeout.
+      await panel.locator("#status.lift").waitFor({ state: "detached", timeout: 16000 });
       await flip(panel, expiry(ptwo), panelPosts, { user: "two@example.com", on: true, when: "expiring" }, true, w.expiryOnly("two@example.com"));
 
       const missing = await page.evaluate((strings) => ["zh", "zh-TW", "ja", "de"].flatMap((l) => strings.filter((k) => !I18N[l][k]).map((k) => l + ": " + k)), strings);

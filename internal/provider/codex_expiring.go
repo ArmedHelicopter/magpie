@@ -140,9 +140,10 @@ func (e *expiringResets) check(user string, now time.Time, look func() ([]QuotaW
 	}
 	q := SubscriptionQuota{Windows: windows}
 	at := expiringResetSpent(until, now, usedUp(q, now), BackAt(q, now))
-	if at.After(now) || !windowsUsed(windows) {
+	if at.IsZero() || at.After(now) || !windowsUsed(windows) {
 		// not yet, or nothing to start again yet: the account may be used,
-		// or held up, before it runs out
+		// or held up, before it runs out; or out of the days set for a
+		// reset used by itself (ResetDays) when it would be
 		e.next[key] = nextResetLook(until, now)
 		return ResetOutcome{}, nil
 	}
@@ -214,18 +215,31 @@ func (e *expiringResets) wake(now time.Time) time.Duration {
 // too when the account is stopped (a window that stops it used up) and
 // back, when it is free again (zero: not known), isn't before then — what
 // the windows have left can't be used before the reset is spent anyway,
-// and spending it frees the account. Zero when it has run out already.
-// Routing goes by the same time (Allowance.Restarts; #717, #718), so the
-// two can't drift apart.
+// and spending it frees the account. Zero when it has run out already,
+// or when it has more or fewer days left then than the user lets a reset
+// used by itself have (settings' ResetDays; shangyuan0818 on X): it is
+// never spent by itself. Routing goes by the same time
+// (Allowance.Restarts; #717, #718), so the two can't drift apart.
 func expiringResetSpent(until, now time.Time, stopped bool, back time.Time) time.Time {
 	if !until.After(now) {
 		return time.Time{}
 	}
 	at := until.Add(-resetLead())
 	if !at.After(now) || stopped && (back.IsZero() || !back.Before(at)) {
-		return now
+		at = now
+	}
+	if !resetInDays(&until, at) {
+		return time.Time{}
 	}
 	return at
+}
+
+// resetInDays says whether a reset that runs out at until (nil: never)
+// may be used by itself at at, by the days the user lets such a reset
+// have left (settings' ResetDays): with none set, every one may. Shared:
+// routing reads it on every request.
+func resetInDays(until *time.Time, at time.Time) bool {
+	return settings.Shared().ResetInDays(until, at)
 }
 
 // resetRunsOut is when the reset an account will spend by itself before
@@ -275,29 +289,40 @@ func SpendExpiringCodexResets(ctx context.Context) {
 			continue // kept to its week used up (#2078)
 		}
 		ctx := withResetDetailsWait(ctx, expiringResetDetailsWait)
-		var who string
+		var who, checkedCredit string
 		out, err := expiring.check(user, time.Now(), func() ([]QuotaWindow, *ResetCredits, error) {
 			var windows []QuotaWindow
 			var resets *ResetCredits
 			var err error
 			who, windows, resets, err = codexUserWindows(ctx, user)
+			if resets != nil {
+				checkedCredit = resets.soonestID
+			}
 			return windows, resets, err
 		}, func() (ResetOutcome, error) {
 			// one spend at a time, with the week's used-up one too
 			autoReset.Lock()
 			defer autoReset.Unlock()
+			key := strings.ToLower(user)
+			if autoReset.recentSpends()[key].withinTick(ResetUsedWeek, time.Now()) {
+				return ResetOutcome{}, nil
+			}
 			// read again under the lock: the week's used-up one may have
 			// been spent since the look, and a held-up account freed by it
 			// isn't one to spend another on
 			credit, ok := stillExpiring(ctx, who)
-			if !ok {
+			if !ok || credit == "" || credit != checkedCredit {
 				return ResetOutcome{}, nil
 			}
 			// the checks and the spend are of the same reset (#5555): the
 			// spend's own read of the cards is no place to pick another —
 			// the one the checks passed that has vanished there spends
 			// nothing, not the one that runs out later
-			return spendCodexReset(ctx, who, credit, ResetUsedExpiring)
+			out, err := spendCodexReset(ctx, who, credit, ResetUsedExpiring)
+			if err == nil && out.Code == "reset" {
+				autoReset.recentSpends()[key] = recentAutoReset{at: time.Now(), why: ResetUsedExpiring}
+			}
+			return out, err
 		})
 		switch {
 		case err != nil:
@@ -308,12 +333,9 @@ func SpendExpiringCodexResets(ctx context.Context) {
 	}
 }
 
-// stillExpiring reads who's windows and resets again and says whether
-// check would still spend one now, and which: the reset that runs out
-// first, so the spend is of the very one the checks passed, never
-// another read afresh at the spend (#5555); "" when the cards' list
-// isn't the count, the spend then picking as before. A var so tests can
-// stand in for it.
+// stillExpiring reads who's windows and resets again under the lock and
+// says whether check would still spend one now, and which. A var so
+// tests can stand in for it.
 var stillExpiring = func(ctx context.Context, who string) (credit string, ok bool) {
 	_, windows, resets, err := codexUserWindows(ctx, who)
 	if err != nil {
@@ -323,8 +345,8 @@ var stillExpiring = func(ctx context.Context, who string) (credit string, ok boo
 }
 
 // spendExpiringNow: the soonest of resets is due to be spent by now
-// (expiringResetSpent) and windows have been used. credit is the id of
-// that soonest one, "" when the list read isn't the count (Each).
+// (expiringResetSpent) and windows have been used. credit is the id read
+// with that expiry.
 func spendExpiringNow(windows []QuotaWindow, resets *ResetCredits, now time.Time) (credit string, ok bool) {
 	if resets == nil || resets.Count <= 0 || resets.Until == nil || !windowsUsed(windows) {
 		return "", false
@@ -334,11 +356,7 @@ func spendExpiringNow(windows []QuotaWindow, resets *ResetCredits, now time.Time
 	if at.IsZero() || at.After(now) {
 		return "", false
 	}
-	// the soonest first (each sorts them so), from the same read as Until
-	if len(resets.Each) == resets.Count {
-		credit = resets.Each[0].ID
-	}
-	return credit, true
+	return resets.soonestID, true
 }
 
 // KeepResetsFromRunningOut spends the Codex resets about to run out unused

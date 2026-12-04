@@ -613,7 +613,7 @@ func wbPluginAccounts(pp plugin.Provider) []wbAccount {
 // settings say to: two minutes after it starts, every wbCheckinEvery after
 // that, and as the Beijing day turns, until ctx ends.
 func KeepWorkBuddyCheckedIn(ctx context.Context) {
-	keepCheckedIn(ctx, "workbuddy", newWBCheckiner(), func() bool { return settings.Load().WorkBuddyCheckin })
+	keepCheckedIn(ctx, "workbuddy", newWBCheckiner(), func() bool { return settings.Shared().WorkBuddyCheckin })
 }
 
 // keepCheckedIn runs c while on says to. The clock is looked at every
@@ -662,8 +662,12 @@ func (l *wbCheckinLoop) tick(ctx context.Context, c checkinRunner) []WorkBuddyCh
 		return nil
 	}
 	l.last, l.again = now, time.Time{}
-	cx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
+	cx := ctx
+	if _, ok := c.(checkinRoundUnbounded); !ok {
+		var cancel context.CancelFunc
+		cx, cancel = context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+	}
 	rs := c.checkinNow(cx, false)
 	// and at the user's time of day, when the day's first ask waits for it
 	if g := checkinGate(now); g.After(now) && (l.again.IsZero() || g.Before(l.again)) {

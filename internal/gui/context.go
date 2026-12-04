@@ -886,7 +886,9 @@ var readingDay func(day string)
 func dayStamp(day string) string {
 	var b strings.Builder
 	base := filepath.Join(gateway.HistoryDir(), day+".jsonl")
-	for _, p := range []string{base, base + ".gz"} {
+	// the day's numbered files (day.1.jsonl, past a size) are part of it
+	numbered, _ := filepath.Glob(filepath.Join(gateway.HistoryDir(), day+".*.jsonl*"))
+	for _, p := range append([]string{base, base + ".gz"}, numbered...) {
 		if fi, err := os.Stat(p); err == nil {
 			fmt.Fprintf(&b, "%d/%d;", fi.Size(), fi.ModTime().UnixNano())
 		} else {
@@ -1067,6 +1069,15 @@ func contextRoutesAPI(mux *http.ServeMux) {
 				http.Error(rw, "invalid item", http.StatusBadRequest)
 				return
 			}
+		}
+		// Show request content off (llxth1 on X): none, from memory or
+		// the archive; the archive's own page still opens what it saved
+		if gateway.HidesRequestText() {
+			if gw := served.Load(); gw != nil {
+				gw.PromptText(id, "", false) // lets go of what was kept
+			}
+			writeGone(rw, "hidden")
+			return
 		}
 		var pt gateway.PromptText
 		ok := false

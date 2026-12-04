@@ -42,8 +42,11 @@ type Call struct {
 	Upstream  string `json:"upstream,omitempty"`
 	AccountID string `json:"account_id,omitempty"`
 	UserID    string `json:"user_id,omitempty"`
-	Error     string `json:"error,omitempty"`      // Claude: the API error's kind (rate_limit, server_error …); such a call has no tokens
-	ErrorText string `json:"error_text,omitempty"` // its message, the first 400 characters
+	// Credits: what the call cost in its plan's own credits, as the file
+	// says (Qoder's, which writes no tokens of its own models)
+	Credits   *float64 `json:"credits,omitempty"`
+	Error     string   `json:"error,omitempty"`      // Claude: the API error's kind (rate_limit, server_error …); such a call has no tokens
+	ErrorText string   `json:"error_text,omitempty"` // its message, the first 400 characters
 	// Codex: the turn's own figures, set only when the turn made just this call
 	TTFT int64 `json:"ttft_ms,omitempty"`
 	// Compaction is Codex's explicit marker that this response compacted the context.
@@ -108,6 +111,8 @@ type callFile struct {
 	Dsh *dshCarry
 	// Grok Build
 	Grok *grokCallCarry
+	// WorkBuddy, WorkBuddy AI and CodeBuddy Code
+	Buddy *buddyCallCarry
 }
 
 // cxRun is where a rollout's read stands: what its lines have said so far.
@@ -232,7 +237,8 @@ func sharedCalls(since time.Time, agent string) []Call {
 		if readingCalls != nil {
 			readingCalls()
 		}
-		fl.calls = callsFor(since, "", agent)
+		// and what the files no longer there held (kept_calls.go)
+		fl.calls = withKept(callsFor(since, "", agent), since, agent)
 	}()
 	// none joins once the flight is out of the map, so the count read with
 	// that is every waiter
@@ -292,15 +298,7 @@ func callsFor(since time.Time, session, agent string) []Call {
 			}
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if !out[i].Time.Equal(out[j].Time) {
-			return out[i].Time.After(out[j].Time)
-		}
-		if out[i].File != out[j].File {
-			return out[i].File > out[j].File
-		}
-		return out[i].To > out[j].To
-	})
+	sortCalls(out)
 	return out
 }
 
@@ -330,12 +328,15 @@ func callFileLists(codex []file) [][]file {
 // read whole rather than line by line: OpenCode's (#680) and ZCode's, whose
 // calls are rows of their database or their JSON files; and WorkBuddy's, whose usage lines repeat a reply's id as it
 // goes on, as CodeBuddy Code's do (#1779); and MiniMax Code's, whose messages
-// file a later generation of its history may replace (#1605). Kimi Code's
+// file a later generation of its history may replace (#1605); and Droid's, whose spend is
+// only a running total in each session's settings (calls_droid.go). Kimi Code's
 // (#1607), Pi's and omp's (#1951) and Grok Build's (#4423) are lines of a
 // file only appended to, read on as callFiles' are; DeepSeek Harness's, a
 // file only appended to that may be packed in zstd frames, is read on
 // from the frame it was left in (readDshCalls). Every agent here needs an
-// entry in wholeCallReaders, lineCallReaders or resumeCallReaders.
+// entry in wholeCallReaders, lineCallReaders or resumeCallReaders, but
+// Qoder's and Qoder CN's (qoder.go), whose files are Claude Code's and read
+// as Claude Code's are (ccCallAgent).
 func callSources() []file { return callSourcesWith(codexFiles()) }
 
 // callSourcesWith is callSources with codex the rollouts codexFiles found.
@@ -345,9 +346,14 @@ func callSourcesWith(codex []file) []file { return callSourcesInto(nil, codex) }
 func callSourcesInto(out []file, codex []file) []file {
 	lists := append(callFileLists(codex), openCodeCallFiles(), zcodeCallFiles(), dshCallFiles(),
 		minimaxCallFiles(), kimiCallFiles(), wslFiles("kimi"), piCallFiles(), codebuddyCallFiles(), workbuddyAIFiles(),
-		agyCallFiles(),                        // #2097
-		antigravityCallFiles(),                // #2190
-		workbuddyCallFiles(), grokCallFiles()) // #4423
+		agyCallFiles(),                               // #2097
+		antigravityCallFiles(),                       // #2190
+		wslFiles("antigravity"), wslCallFiles("agy"), // @guyng35955 on X
+		devinCallFiles(),                      // aohan0905 on X
+		droidFiles(),                          // _meouwu on X: its settings' totals (calls_droid.go)
+		workbuddyCallFiles(), grokCallFiles(), // #4423
+		// Claude Code's lines, read by claudeCallLine (eating_dream on X)
+		ccFiles("qoder", QoderDir("qoder")), ccFiles("qoder-cn", QoderDir("qoder-cn")))
 	if out == nil {
 		return allowed(distinctOf(lists...))
 	}
@@ -386,7 +392,7 @@ func prepareCalls(f file, old *callFile, owned bool) *callFile {
 	}
 	// Disk shards keep final calls, not message block/tool maps. A changed
 	// Claude source reconstructs its transient revision index after restart.
-	if (f.agent == "claude" || f.agent == "claude-desktop") && old != nil && old.Claude == nil {
+	if ccCallAgent(f.agent) && old != nil && old.Claude == nil {
 		old = nil
 	}
 
@@ -473,6 +479,10 @@ func (st *callFile) cloneState() *callFile {
 	if st.Grok != nil {
 		g := *st.Grok
 		c.Grok = &g
+	}
+	if st.Buddy != nil {
+		b := *st.Buddy
+		c.Buddy = &b
 	}
 	return &c
 }
@@ -694,8 +704,35 @@ type ccCall struct {
 			CacheRead  int              `json:"cache_read_input_tokens"`
 			CacheWrite int              `json:"cache_creation_input_tokens"`
 			Creation   *ccCacheCreation `json:"cache_creation"`
+			Credits    ccNum            `json:"credits"`
 		} `json:"usage"`
 	} `json:"message"`
+}
+
+// ccNum is a number field that reads as unset when a file holds something
+// else there, so a line is never lost for it.
+type ccNum struct {
+	V   float64
+	Set bool
+}
+
+func (n *ccNum) UnmarshalJSON(b []byte) error {
+	var v float64
+	if json.Unmarshal(b, &v) == nil && !bytes.Equal(b, []byte("null")) {
+		*n = ccNum{v, true}
+	}
+	return nil
+}
+
+// ccCallAgent says whether agent's session files are Claude Code's, its
+// calls read by claudeCallLine: Claude Code's and Desktop's own, and
+// Qoder's (qoder.go), whose lines are Claude Code's.
+func ccCallAgent(agent string) bool {
+	switch agent {
+	case "claude", "claude-desktop", "qoder", "qoder-cn":
+		return true
+	}
+	return false
 }
 
 // claudeCallLine notes the call an assistant line is (a block of) in the
@@ -942,7 +979,15 @@ func claudeCall(st *callFile, b []byte, l *ccCall) {
 		}
 		c.Model = st.str(model)
 		c.Tokens = ccTokens(u.Input, u.Output, u.CacheRead, u.CacheWrite, u.Creation)
-		if c.Tokens.zero() && m.Usage == nil {
+		if u.Credits.Set && (st.Agent == "qoder" || st.Agent == "qoder-cn") {
+			// Qoder writes its own models' replies with every count 0
+			// unless QODER_EXPOSE_TOKEN_USAGE is set (qodercli 1.1.0 on,
+			// the app's worker too), and the credits the reply cost: a
+			// call of no tokens known, counted by what it cost
+			v := u.Credits.V
+			c.Credits = &v
+		}
+		if c.Tokens.zero() && m.Usage == nil && c.Credits == nil {
 			return
 		}
 		if !asked.IsZero() && at.After(asked) {
@@ -955,6 +1000,10 @@ func claudeCall(st *callFile, b []byte, l *ccCall) {
 			previous := &st.Calls[i]
 			changed := previous.RequestID != m.Request
 			previous.RequestID = m.Request
+			// Qoder's counts stay 0 while what the reply cost is told
+			if c.Credits != nil && (previous.Credits == nil || *previous.Credits != *c.Credits) {
+				previous.Credits, changed = c.Credits, true
+			}
 			// A new block can finish a reply with unchanged usage. Retain
 			// its duration/content boundary without moving usage across days.
 			if newBlock && m.Usage.Model == c.Model && m.Usage.Tokens == c.Tokens &&
@@ -1337,6 +1386,8 @@ type CallSource struct {
 	Path, Key, Agent string
 	Size             int64
 	Modified         time.Time
+	// WSL is the distro the file is in, "" for this computer's
+	WSL string
 }
 
 func CallSources() []CallSource { return callSourcesOf(callSources()) }
@@ -1374,11 +1425,13 @@ func putListingBuf(fs []file) {
 
 func callSourcesOf(fs []file) []CallSource {
 	pruneCalls(fs)
-	out := make([]CallSource, 0, len(fs))
+	dropRelisted(fs)      // a kept call read from a live file again counts there only
+	kept := keptSources() // the calls of files no longer there (kept_calls.go)
+	out := make([]CallSource, 0, len(fs)+len(kept))
 	for _, f := range fs {
-		out = append(out, CallSource{f.path, f.key, f.agent, f.size, f.mod.Time()})
+		out = append(out, CallSource{f.path, f.key, f.agent, f.size, f.mod.Time(), f.m().wsl})
 	}
-	return out
+	return append(out, kept...)
 }
 
 // ReadCallSource returns immutable calls for one source. Independent files can
@@ -1386,6 +1439,9 @@ func callSourcesOf(fs []file) []CallSource {
 func ReadCallSource(s CallSource) []Call {
 	if !Reads(s.Agent) {
 		return nil
+	}
+	if isKeptPath(s.Path) {
+		return readKeptSource(s)
 	}
 	st := readCalls(file{path: s.Path, key: s.Key, agent: s.Agent, size: s.Size, mod: modOf(s.Modified)})
 	// Requests retains its own compact snapshot. Keeping the expanded parser's

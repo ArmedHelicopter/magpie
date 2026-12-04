@@ -15,8 +15,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/usage"
 )
@@ -89,7 +91,8 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 	if refuseOff(w, provider.Chat, asked) { // every model of it disabled (#1867)
 		return
 	}
-	g = g.Live()
+	// routed as the calling key says, where it says (justforlxz on X)
+	g = keyRouted(access.Caller(r.Context()), g.Live())
 	r = heldByGroup(r, g) // held to the group's accounts, if it is
 	keyWho, keyHeld := keyHolds(r)
 	accWho, accHeld := accountHolds(r)
@@ -108,6 +111,17 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 	if len(ms) == 0 && len(paused) > 0 {
 		writeError(w, provider.Chat, http.StatusServiceUnavailable, pausedError(asked, paused))
 		return
+	}
+	// a request with audio asks only the members that read it (#7790)
+	if audio, msg := systemOneAudio(body); msg != "" {
+		writeError(w, provider.Chat, http.StatusBadRequest, msg)
+		return
+	} else if audio {
+		ms = slices.DeleteFunc(slices.Clone(ms), func(m provider.Member) bool { return !(systemOneTarget{m.Provider, m.Model}).takesAudio() })
+		if len(ms) == 0 {
+			writeError(w, provider.Chat, http.StatusBadRequest, fmt.Sprintf("no decision model of the group %s can take audio: magpie's System One carries \"audio\" only to Google's gemini-decision-1 (and to another magpie). Add one to the group, or send the request without audio", g.Name))
+			return
+		}
 	}
 	cs, pl, ms := s.decideTries(g, ms)
 	if len(ms) == 0 {
@@ -154,6 +168,13 @@ func (s *Server) serveDecisionGroup(w http.ResponseWriter, r *http.Request, body
 func (s *Server) decideKeys(p provider.Provider, model string) ([]candidate, planned) {
 	p.Fallback = nil
 	cs, pl := s.plan(p, model, provider.Chat)
+	// an OpenAI key's gpt-6-luna is asked at OpenAI's Decisions API
+	// (askClassifierIn): each of its keys there
+	for i := range cs {
+		if d, ok := cs[i].p.OpenAIDecider(cs[i].model); ok {
+			cs[i].p = d
+		}
+	}
 	// a key on another of its preset's plans is asked at that plan's
 	// endpoints, where there may be no System One (Volcengine's Coding
 	// Plan beside its pay as you go): never there
@@ -220,6 +241,10 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		last := i == len(cs)-1
 		at := time.Now()
 		went = c.model
+		var keyID, keyName string
+		if c.p.Account == nil && c.p.Key != "" {
+			keyID, keyName = provider.KeyID(c.p.Key), c.p.KeyName
+		}
 		s.trace.update(tr, func(t *Route) {
 			t.Provider = c.p.ID
 			t.Tries = append(t.Tries, Try{ID: c.rest, Model: c.model, Start: at})
@@ -232,7 +257,7 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 				try.Done, try.Status, try.Millis, try.Error, try.Fail, try.Rest = true, status, ms, msg, fail, rest
 				if status < 400 || last || r.Context().Err() != nil {
 					t.Done, t.Status, t.Error, t.Millis, t.Tokens = true, status, msg, time.Since(start).Milliseconds(), used.Input+used.Output
-					t.Usage = routeUsage(c.p.ID, c.model, used)
+					t.Usage = routeUsage(c.p.ID, c.model, keyID, used)
 				}
 			})
 		}
@@ -277,7 +302,9 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		}
 		if status >= 400 {
 			fail, rest = s.decideFailed(c, status, header, b)
-			if !last && retryable(status, b) {
+			// WorkBuddy's 400 11133 is its model's moment (wbModelState):
+			// the next one is asked, and nobody rests (decideFailed)
+			if !last && (retryable(status, b) || wbModelState(c.p, status, b)) {
 				tried(status, errMsg, fail, rest, used)
 				skipped = append(skipped, fmt.Sprintf("%s: %s", c.label(), errMsg))
 				continue
@@ -288,10 +315,6 @@ func (s *Server) serveDecideTries(w http.ResponseWriter, r *http.Request, body [
 		tried(status, errMsg, fail, rest, used)
 		if status < 400 {
 			servedCandidate(c, used.Input+used.Output)
-		}
-		var keyID, keyName string
-		if c.p.Account == nil && c.p.Key != "" {
-			keyID, keyName = provider.KeyID(c.p.Key), c.p.KeyName
 		}
 		call.Status, call.Error, call.Fallback = status, errMsg, strings.Join(skipped, "; ")
 		call.Usage = Usage{Input: use.Usage.Input, Output: use.Usage.Output, Served: use.Model}
@@ -329,7 +352,7 @@ func (e decideRefused) Unwrap() error { return e.err }
 // accounts in the group's order, each asked as Jev is (askJev) until one
 // answers, the one that failed resting as it would for a chat. ok is false
 // when model names no decision group.
-func (s *Server) askDecisionGroup(wait time.Duration, model string, intents []string, prev before, effort bool, text string) (v verdict, ok bool, err error) {
+func (s *Server) askDecisionGroup(wait time.Duration, who access.Identity, model string, intents []string, prev before, effort bool, text string) (v verdict, ok bool, err error) {
 	if !provider.IsGroupRef(model) {
 		return verdict{}, false, nil
 	}
@@ -341,8 +364,9 @@ func (s *Server) askDecisionGroup(wait time.Duration, model string, intents []st
 	ms, _ = provider.PausedOut(g, ms, RouterAgent, "", ruleClock())
 	cs, _, _ := s.decideTries(g, ms)
 	// held to the group's own accounts, if it is: no request carries a
-	// caller here to hold (heldByGroup)
-	cs = slices.DeleteFunc(cs, func(c candidate) bool { return groupHeld(c, []provider.Group{g}) != "" })
+	// caller here to hold (heldByGroup); and to who's, the accounts the
+	// group asking holds its classifier to
+	cs = slices.DeleteFunc(cs, func(c candidate) bool { return groupHeld(c, []provider.Group{g}) != "" || !accountAllowed(who, c) })
 	cs = probeOne(cs) // of those resting, only the one back soonest (#1799)
 	if len(cs) == 0 {
 		return verdict{}, true, fmt.Errorf("no decision model of the group %s can be asked now", g.Name)
@@ -354,13 +378,62 @@ func (s *Server) askDecisionGroup(wait time.Duration, model string, intents []st
 // askDecider is askClassifier for one decision provider's model: its keys
 // or accounts in its routing's order (decideKeys), each asked until one
 // answers, as a decision group's are.
-func (s *Server) askDecider(wait time.Duration, p provider.Provider, model string, intents []string, prev before, effort bool, text string) (verdict, error) {
+func (s *Server) askDecider(wait time.Duration, who access.Identity, p provider.Provider, model string, intents []string, prev before, effort bool, text string) (verdict, error) {
 	cs, _ := s.decideKeys(p, model)
+	// held to who's accounts: those the group asking holds it to
+	cs = slices.DeleteFunc(cs, func(c candidate) bool { return !accountAllowed(who, c) })
 	cs = probeOne(cs) // of those resting, only the one back soonest (#1799)
 	if len(cs) == 0 {
 		return verdict{}, fmt.Errorf("no key or account of %s may be asked %s now", p.Name, model)
 	}
 	return s.askDecideTries(wait, cs, intents, prev, effort, text)
+}
+
+// decisionsUnserved reports whether OpenAI's Decisions API turned a call
+// to p away as one it doesn't serve the key at all, not for the key's
+// money or load: a request it can't read (400, 422), a key, project or
+// model it doesn't take there (403, 404, 405). The key's gpt-6-luna is
+// then asked through chat as it was before (askClassifierIn), and its
+// answer there lifts the rest the refusal put on the key (zyh6036 on
+// X: every Codex turn went to the group's first member, gpt-6-luna
+// itself, with no record of the classifier's calls).
+func decisionsUnserved(p provider.Provider, status int, body []byte) bool {
+	if p.DecideVia() != provider.ViaOpenAI {
+		return false
+	}
+	switch status {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed:
+		return !quotaWords.Match(wordsOf(body))
+	}
+	return false
+}
+
+// decisionsOff is when each OpenAI key Decisions didn't serve
+// (decisionsUnserved) is asked there again: until then its gpt-6-luna
+// is asked through chat, not first at a route that turns it away.
+var decisionsOff = struct {
+	sync.Mutex
+	until map[string]time.Time
+}{until: map[string]time.Time{}}
+
+// decisionsOffFor is how long a key Decisions didn't serve is asked
+// through chat.
+const decisionsOffFor = time.Hour
+
+func decisionsKey(p provider.Provider) string { return p.ID + "|" + provider.KeyID(p.Key) }
+
+// decisionsRefusedNow reports whether p's key is asked through chat for
+// now (decisionsOff).
+func decisionsRefusedNow(p provider.Provider) bool {
+	decisionsOff.Lock()
+	defer decisionsOff.Unlock()
+	return time.Now().Before(decisionsOff.until[decisionsKey(p)])
+}
+
+func noteDecisionsRefused(p provider.Provider) {
+	decisionsOff.Lock()
+	defer decisionsOff.Unlock()
+	decisionsOff.until[decisionsKey(p)] = time.Now().Add(decisionsOffFor)
 }
 
 // askDecideTries asks each of cs as Jev is (askJev) until one answers, the
@@ -378,9 +451,16 @@ func (s *Server) askDecideTries(wait time.Duration, cs []candidate, intents []st
 		if ctx.Err() != nil {
 			break // the wait is spent: the rest are not asked, nor rested
 		}
-		if v, err = s.askJev(ctx, wait, c.p, c.model, intents, prev, effort, text); err == nil {
+		if v, err = s.askJev(context.WithValue(ctx, decideSeat{}, c), wait, c.p, c.model, intents, prev, effort, text); err == nil {
 			servedCandidate(c, 0)
 			return v, nil
+		}
+		if errors.As(err, new(intentFailed)) || errors.As(err, new(effortFailed)) {
+			// it answered, declining one question: the other's answer
+			// holds, and another key of the same model would be asked
+			// the same words
+			servedCandidate(c, 0)
+			return v, err
 		}
 		var refused decideRefused
 		var answer answerError

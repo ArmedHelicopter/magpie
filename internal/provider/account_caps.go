@@ -107,6 +107,31 @@ func (p Provider) KeyCapHeld(k KeyAccount, model string, now time.Time, read fun
 	return al.CapHeld(model, caps, now)
 }
 
+// KeyCapLeaves are the models on p's list that the usage cap holding
+// the key k as a whole (KeyCapHeld for model "") holds none of, by the
+// windows read gives: a window that counts only some models (paidOnly:
+// OpenCode Go's count none of its free ones) leaves the others to the
+// key, as the gateway asks KeyCapHeld per model. The Providers page said
+// the key was passed over while its free models were served (xzhih on
+// X, #7773). Nil when it isn't held, or holds every model.
+func (p Provider) KeyCapLeaves(k KeyAccount, now time.Time, read func(Provider) (Allowance, bool)) []string {
+	caps := p.CapsOf(keyID(k.Key))
+	if !caps.Holds() {
+		return nil
+	}
+	al, ok := read(p.WithKey(k))
+	if !ok || al.CapHeld("", caps, now) == nil {
+		return nil
+	}
+	var out []string
+	for _, m := range p.Available() {
+		if al.CapHeld(m.ID, caps, now) == nil {
+			out = append(out, m.ID)
+		}
+	}
+	return out
+}
+
 // KeyAccountOf is the key of p with the id ref (KeyInfo.ID), and whether
 // p has it.
 func (p Provider) KeyAccountOf(ref string) (KeyAccount, bool) {
@@ -517,15 +542,27 @@ type CapHold struct {
 // caps (WindowCaps.Of), not renewed since; nil when none is. A window
 // whose reset has passed is empty again; no caps hold nothing.
 func (a Allowance) CapHeld(model string, caps WindowCaps, now time.Time) *CapHold {
+	return a.CapHeldWithin(model, caps, 0, now)
+}
+
+// CapHeldWithin is CapHeld for a window less than points under its share
+// too: a turn that spends that many would take it past. A cap at a fixed amount
+// holds at the amount still, and the credits a Codex account is set not
+// to spend at 100%.
+func (a Allowance) CapHeldWithin(model string, caps WindowCaps, points float64, now time.Time) *CapHold {
 	if !caps.Holds() {
 		return nil
 	}
 	model = strings.ToLower(model)
+	caps = a.extraCapped(model, caps, now)
 	var h *CapHold
 	unknown, byCap := false, false
 	for _, l := range a.capLimits(model) {
+		if l.extra {
+			continue // held by extraCapped's 100%, not by itself
+		}
 		share, credits, amount := caps.limitShare(l.Name, l.Of, l.aside)
-		if !past(share, amount, l.Used, l.Amount) {
+		if !past(share, amount, l.Used, l.Amount) && (credits || share <= 0 || amount > 0 || l.Used <= share-points) {
 			continue
 		}
 		if !l.Resets.IsZero() && !l.Resets.After(now) {
@@ -558,6 +595,29 @@ func (a Allowance) CapHeld(model string, caps WindowCaps, now time.Time) *CapHol
 	return h
 }
 
+// extraCapped is caps with Credits set — the account held at 100% of any
+// plan window with no cap of its own, as ClaudeNoExtraUsage holds it —
+// when a counts model with a Claude account's extra usage (Limit.extra)
+// at or past a cap the user set on it, not renewed since: what the plan
+// has left is still used, and no more extra usage is spent.
+func (a Allowance) extraCapped(model string, caps WindowCaps, now time.Time) WindowCaps {
+	if caps.Credits {
+		return caps
+	}
+	for _, l := range a.capLimits(model) {
+		if !l.extra {
+			continue
+		}
+		share, _, amount := caps.limitShare(l.Name, l.Of, l.aside)
+		if !past(share, amount, l.Used, l.Amount) || !l.Resets.IsZero() && !l.Resets.After(now) {
+			continue
+		}
+		caps.Credits = true
+		return caps
+	}
+	return caps
+}
+
 // NearCap says whether an allowance, as last known, has some window
 // counting model within points of its own share of caps (or past it) at
 // now, not renewed since: a careful provider reads such an account again
@@ -568,6 +628,7 @@ func (a Allowance) NearCap(model string, caps WindowCaps, points float64, now ti
 		return false
 	}
 	model = strings.ToLower(model)
+	caps = a.extraCapped(model, caps, now)
 	for _, l := range a.capLimits(model) {
 		share, _, amount := caps.limitShare(l.Name, l.Of, l.aside)
 		if share <= 0 || l.Used < share-points && (amount <= 0 || l.Amount < amount) {

@@ -73,6 +73,7 @@ func redactedHits(ctx context.Context, w http.ResponseWriter, body []byte) (http
 	}
 	began := time.Now()
 	defer noteRedacting(ctx)()
+	ctx, unread := masking.WithUnread(ctx)
 	o, err := gwmw.Safely(func() out {
 		if t, ok := m.(gwmw.ContextTeller); ok {
 			b, hits := t.JSONHitsContext(ctx, body)
@@ -85,7 +86,7 @@ func redactedHits(ctx context.Context, w http.ResponseWriter, body []byte) (http
 		b, n := m.JSON(body)
 		return out{b, maskHits{n: n}}
 	})
-	o.h.took = time.Since(began)
+	o.h.took, o.h.unread = time.Since(began), unread()
 	if err == nil {
 		err = blocked(o.h)
 	}
@@ -164,6 +165,7 @@ func maskTextHits(ctx context.Context, s string) (gwmw.Masker, string, maskHits,
 	}
 	began := time.Now()
 	defer noteRedacting(ctx)()
+	ctx, unread := masking.WithUnread(ctx)
 	o, err := gwmw.Safely(func() out {
 		if t, ok := m.(gwmw.ContextTeller); ok {
 			got, hits := t.TextHitsContext(ctx, s)
@@ -176,7 +178,7 @@ func maskTextHits(ctx context.Context, s string) (gwmw.Masker, string, maskHits,
 		got, n := m.Text(s)
 		return out{got, maskHits{n: n}}
 	})
-	o.h.took = time.Since(began)
+	o.h.took, o.h.unread = time.Since(began), unread()
 	if err == nil {
 		err = blocked(o.h)
 	}
@@ -531,7 +533,7 @@ func MaskRoute(id string) bool {
 		return false
 	}
 	p, model, ok := provider.Resolve(id)
-	if !ok || p.DecidesModel(model) {
+	if !ok || p.OnlyDecides(model) {
 		return false
 	}
 	_, ms, isGroup := provider.FindGroup(id)

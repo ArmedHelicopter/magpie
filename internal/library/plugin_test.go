@@ -42,7 +42,7 @@ func TestPluginImportCarryOnOffRemove(t *testing.T) {
 		t.Fatalf("probe: %v %+v", err, p)
 	}
 	c := p.Candidates[0]
-	if c.Name != "acme-kit" || c.Skills != 1 || c.MCP != 1 || c.Hooks != 3 || c.Subagents != 1 || len(c.Left) != 2 {
+	if c.Name != "acme-kit" || c.Skills != 1 || c.MCP != 1 || c.Hooks != 3 || c.Subagents != 1 || c.Commands != 1 || len(c.Left) != 1 {
 		t.Fatalf("candidate: %+v", c)
 	}
 
@@ -71,6 +71,10 @@ func TestPluginImportCarryOnOffRemove(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(h, ".claude/skills/tdd")); err != nil {
 		t.Errorf("claude skill: %v", err)
+	}
+	// its slash command, as Claude Code names it: /acme-kit:ship (#6137)
+	if got := read(t, filepath.Join(h, ".claude/commands/acme-kit/ship.md")); got != "Ship it\n" {
+		t.Errorf("claude's slash command: %q", got)
 	}
 	// ${CLAUDE_PLUGIN_ROOT} is replaced as written, so the rest of the path
 	// keeps its forward slashes (as Claude Code expands it on Windows), and
@@ -101,7 +105,7 @@ func TestPluginImportCarryOnOffRemove(t *testing.T) {
 
 	// off: every part leaves every agent, and stays in the library
 	ok(t)(PluginOn("acme-kit", false))
-	for _, f := range []string{".claude/agents/reviewer.md", ".claude/skills/tdd", ".codex/agents/reviewer.toml"} {
+	for _, f := range []string{".claude/agents/reviewer.md", ".claude/skills/tdd", ".codex/agents/reviewer.toml", ".claude/commands/acme-kit/ship.md"} {
 		if _, err := os.Lstat(filepath.Join(h, f)); err == nil {
 			t.Errorf("%s stays while the plugin is off", f)
 		}
@@ -121,6 +125,9 @@ func TestPluginImportCarryOnOffRemove(t *testing.T) {
 	ok(t)(PluginOn("acme-kit", true))
 	if _, err := os.Stat(filepath.Join(h, ".claude/agents/reviewer.md")); err == nil {
 		t.Errorf("claude got the subagent it wasn't ticked for")
+	}
+	if _, err := os.Stat(filepath.Join(h, ".claude/commands/acme-kit/ship.md")); err == nil {
+		t.Errorf("claude got the slash command it wasn't ticked for")
 	}
 	if _, err := os.Stat(filepath.Join(h, ".codex/agents/reviewer.toml")); err != nil {
 		t.Errorf("codex: %v", err)
@@ -225,10 +232,11 @@ func TestPluginRefusesWhatIsNone(t *testing.T) {
 	if _, err := ProbePlugins("-oProxyCommand=x"); err == nil {
 		t.Errorf("an option isn't an address")
 	}
-	cmds := t.TempDir()
-	write(t, filepath.Join(cmds, "commands/x.md"), "x")
-	if _, err := InstallPlugins(cmds, nil, nil); err == nil {
-		t.Errorf("a plugin of slash commands only has nothing to carry")
+	lsp := t.TempDir()
+	write(t, filepath.Join(lsp, ".claude-plugin/plugin.json"), `{"name":"x","lspServers":"./.lsp.json"}`)
+	write(t, filepath.Join(lsp, ".lsp.json"), `{}`)
+	if _, err := InstallPlugins(lsp, nil, nil); err == nil {
+		t.Errorf("a plugin of an LSP server only has nothing to carry")
 	}
 }
 
@@ -240,4 +248,55 @@ func View0(t *testing.T) *View {
 		t.Fatal(err)
 	}
 	return v
+}
+
+// @AXmake110 on X: the Claude plugins page shows a chip for each Claude
+// Code config folder (claude#magpie-desktop), and turning the plugin off
+// for one answered `agent "claude#magpie-desktop": not an agent's id`.
+// Every route that takes an agent's id takes a profile's: the plugin's
+// agents, an agent's own instructions and how it is given skills.
+func TestLibraryTakesAProfilesAgentID(t *testing.T) {
+	h := sandbox(t)
+	pluginAgents(t, h)
+	write(t, filepath.Join(h, ".claude-magpie-desktop/settings.json"), "{}\n")
+	const prof = "claude#magpie-desktop"
+	src := filepath.Join(t.TempDir(), "acme")
+	writePlugin(t, src)
+	ok(t)(InstallPlugins(src, nil, []string{"claude", prof}))
+	skill := filepath.Join(h, ".claude-magpie-desktop/skills/tdd")
+	if _, err := os.Lstat(skill); err != nil {
+		t.Fatalf("the profile's skill: %v", err)
+	}
+
+	// off for the profile alone
+	ok(t)(PluginAgents("acme-kit", []string{"claude"}))
+	if _, err := os.Lstat(skill); err == nil {
+		t.Errorf("the skill stays in the profile it was turned off for")
+	}
+	if _, err := os.Lstat(filepath.Join(h, ".claude/skills/tdd")); err != nil {
+		t.Errorf("claude's own skill went too: %v", err)
+	}
+	// and on again
+	ok(t)(PluginAgents("acme-kit", []string{"claude", prof}))
+	if _, err := os.Lstat(skill); err != nil {
+		t.Errorf("on again: %v", err)
+	}
+
+	ok(t)(SetSkillHow(prof, HowCopy))
+	extra := "Answer in Chinese."
+	ok(t)(SaveInstructions(InstructionsChange{Extra: map[string]*string{prof: &extra}}))
+	if got := strings.TrimSpace(read(t, extraPath(prof))); got != extra {
+		t.Errorf("the profile's own instructions: %q", got)
+	}
+
+	for _, id := range []string{"claude", "codex@wsl:Ubuntu-24.04", prof, "hermes#work", "omp#work@wsl:Ubuntu"} {
+		if err := checkAgent(id); err != nil {
+			t.Errorf("%s refused: %v", id, err)
+		}
+	}
+	for _, id := range []string{"claude#", "#work", "claude#../x", "claude#a/b", `claude#a\b`, "claude#a#b", "claude#.x"} {
+		if checkAgent(id) == nil {
+			t.Errorf("%q taken for an agent's id", id)
+		}
+	}
 }

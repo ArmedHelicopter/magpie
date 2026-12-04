@@ -181,7 +181,7 @@ func PriceKey(pid, model string) (string, bool) {
 		return AnyPriceKey(model), false
 	}
 	key := pid + "/" + model
-	if _, under := settings.Load().ModelPrices[key]; under {
+	if _, under := settings.Shared().ModelPrices[key]; under {
 		_, there := byIDOrWas(pid)
 		return key, there
 	}
@@ -239,7 +239,17 @@ var Levels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"
 // levels aren't known, any of Levels, which it is given; none takes them
 // away.
 func SetModelEfforts(ref string, efforts []string) error {
-	return touchedIf(setModelEfforts(ref, efforts))
+	_, err := ChangeModelEfforts(ref, efforts)
+	return err
+}
+
+// ChangeModelEfforts is SetModelEfforts, saying whether anything changed:
+// levels already kept, or every level a model offers already, change
+// nothing, which the caller says rather than a tick over nothing saved
+// (@czhhcz on X).
+func ChangeModelEfforts(ref string, efforts []string) (bool, error) {
+	changed, err := setModelEfforts(ref, efforts)
+	return changed, touchedIf(changed, err)
 }
 
 func setModelEfforts(ref string, efforts []string) (bool, error) {
@@ -608,6 +618,16 @@ type ModelPref struct {
 	// Tier is the model's own speed, as SetModelTier: "" usual, "priority"
 	// or "ultrafast".
 	Tier *string `json:"tier,omitempty"`
+	// Override is the reasoning levels the model takes, in place of its
+	// vendor's list's (#8107), as `magpie model spec --reasoning-override`
+	// takes them: none gives the vendor's back
+	Override *[]string `json:"override,omitempty"`
+	// FastOffered, set, is SetModelFastOffered's word: true for a model
+	// that serves Fast though its vendor's list offers no tier
+	FastOffered *bool `json:"fastOffered,omitempty"`
+	// Upstream is the provider at OpenRouter the model is sent to, as
+	// SetModelUpstream takes it: "" for OpenRouter's own choice
+	Upstream *string `json:"upstream,omitempty"`
 }
 
 // SetModelPrefs makes the changes to a provider's models, by model id, as
@@ -624,6 +644,17 @@ func SetModelPrefs(pid string, prefs map[string]ModelPref) error {
 	err := func() error {
 		for _, model := range slices.Sorted(maps.Keys(prefs)) {
 			m, ref := prefs[model], pid+"/"+model
+			// the levels it takes first: those it keeps are of them
+			if m.Override != nil {
+				if err := set(setModelEffortOverride(ref, *m.Override)); err != nil {
+					return err
+				}
+			}
+			if m.FastOffered != nil {
+				if err := set(setModelFastOffered(ref, *m.FastOffered)); err != nil {
+					return err
+				}
+			}
 			if m.Name != nil {
 				if err := set(setModelName(ref, *m.Name)); err != nil {
 					return err
@@ -674,6 +705,12 @@ func SetModelPrefs(pid string, prefs map[string]ModelPref) error {
 			// nor is its speed, which the gateway reads for each request
 			if m.Tier != nil {
 				if _, err := setModelTier(ref, *m.Tier); err != nil {
+					return err
+				}
+			}
+			// nor is its upstream at OpenRouter, read for each request
+			if m.Upstream != nil {
+				if _, err := setModelUpstream(ref, *m.Upstream); err != nil {
 					return err
 				}
 			}
@@ -948,6 +985,26 @@ func LabelsFor(agent string, es []Entry) []string {
 	return out
 }
 
+// AgentNamed is the catalog id of the one model the agent of that id's
+// list names name (LabelsFor), for an agent that asks for a model by the
+// name its list shows: WorkBuddy shows a model's id after its name
+// ("GLM-5.3:workbuddy/glm-5.3", elis_pina on X), so with the provider left
+// out of the names it is given the name as the id too. false when no model
+// shown, or more than one, is named so.
+func AgentNamed(agent, name string) (string, bool) {
+	if name == "" {
+		return "", false
+	}
+	shown := catalogKept(agent).shown
+	id, n := "", 0
+	for i, l := range LabelsFor(agent, shown) {
+		if l == name {
+			id, n = shown[i].ID, n+1
+		}
+	}
+	return id, n == 1
+}
+
 // PlainName is the entry's name alone: a remote magpie's model's without
 // the provider its list put after it by that magpie's own setting, which
 // this one's Provider in model names Off leaves out as well (ARNO on
@@ -981,7 +1038,7 @@ func SuffixModeFor(agent string) string { return suffixModeOf(settings.Load(), a
 
 // AgentSuffix is the agent's own mode, "" when it follows every agent's.
 func AgentSuffix(agent string) string {
-	return settings.Load().AgentSuffix[suffixKey(agent)]
+	return settings.Shared().AgentSuffix[suffixKey(agent)]
 }
 
 // suffixKey is the id an agent's own mode is kept by: a WSL copy and a
@@ -1190,8 +1247,13 @@ func ServesModel(p Provider, model string) bool { return p.serves(model) }
 // vendor's name, and what a reply says answered is compared with it, so a
 // model asked for by the name the vendor serves it under is not read as
 // another one.
+//
+// A relay's effort family offered as one model (effort_variants.go) is
+// asked for by the id of its default effort, as a request with no effort
+// is (Provider.SentIDAt): the Test button and the key check try the id the
+// relay lists.
 func UpstreamName(p Provider, model string) string {
-	return UpstreamNameIn(settings.Load().Wires(), p.ID, model)
+	return UpstreamNameAsIn(settings.Load().Wires(), p.ID, model, p.SentIDAt(model, ""))
 }
 
 // UpstreamNameIn is UpstreamName over a settings' ModelWires already read,
@@ -1287,6 +1349,11 @@ func SentNameOnIn(wires map[string]string, pid, account, model, effort string) s
 		if own := modelIDsOf(pid).ownOf(model); own != model {
 			return UpstreamNameAsIn(wires, pid, own, antigravitySentID(account, own, effort))
 		}
+	}
+	if account != "antigravity" {
+		// a relay's effort family goes out as the id of the effort sent
+		// (effort_variants.go), as the gateway asked for it
+		return UpstreamNameAsIn(wires, pid, model, SentIDOf(pid, model, effort))
 	}
 	return UpstreamNameAsIn(wires, pid, model, antigravitySentID(account, model, effort))
 }
@@ -1487,7 +1554,7 @@ func DropUpstreamName(key string) (bool, error) {
 // already (splitModelRef), so nothing depends on it yet.
 func HasUpstreamName(key string) bool {
 	key = strings.TrimPrefix(strings.TrimSpace(key), "magpie/")
-	_, ok := settings.Load().ModelWires[key]
+	_, ok := settings.Shared().ModelWires[key]
 	return ok
 }
 

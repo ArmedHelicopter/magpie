@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/tidwall/gjson"
-
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 )
@@ -107,10 +105,10 @@ func (s *Server) fitUserBetas(p provider.Provider, h http.Header) {
 // bodyBetas fits a body's anthropic_beta list, as Bedrock's InvokeModel
 // takes betas, the way betas fits the header's.
 func (s *Server) bodyBetas(p provider.Provider, body []byte) []byte {
-	if !bytes.Contains(body, []byte(`"anthropic_beta"`)) {
+	if !bodyHas(body, `"anthropic_beta"`) {
 		return body
 	}
-	list := gjson.GetBytes(body, "anthropic_beta")
+	list := topGet(body, "anthropic_beta")
 	if !list.IsArray() {
 		return body
 	}

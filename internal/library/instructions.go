@@ -158,11 +158,11 @@ func (l *Library) wanted(agent string) string {
 			parts = append(parts, s)
 		}
 	}
-	return strings.Join(parts, "\n\n")
+	return markersOut(strings.Join(parts, "\n\n"))
 }
 
 // memoryDigest is memory's published digest for the agent, "" when
-// NoMemory, or memory.json can't be read (syncInstructions writes nothing
+// NoMemory, or memory can't be read (syncInstructions writes nothing
 // then: unknown, not empty).
 func (l *Library) memoryDigest(id string) string {
 	if l.Instructions.NoMemory {
@@ -194,6 +194,21 @@ func PublishMemory(due bool) (*Result, error) {
 	if err != nil || !changed {
 		return nil, err
 	}
+	return syncPublishedMemory()
+}
+
+// SetMemoryDigestOmitWhy sets whether published memory digests omit
+// "(why: ...)" rationale suffixes (keeping each memory's Why stored) and
+// rewrites ticked agents' instructions when the digest changes (#7780).
+func SetMemoryDigestOmitWhy(omit bool) (*Result, error) {
+	changed, err := memory.SetDigestOmitWhy(omit)
+	if err != nil || !changed {
+		return nil, err
+	}
+	return syncPublishedMemory()
+}
+
+func syncPublishedMemory() (*Result, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	l, err := load()
@@ -208,8 +223,9 @@ func PublishMemory(due bool) (*Result, error) {
 	if b == nil {
 		b = newBackups()
 	}
-	for _, t := range Targets() {
-		l.syncInstructions(t, b, res, true)
+	all := Targets()
+	for _, t := range all {
+		l.syncInstructions(t, all, b, res, true)
 	}
 	res.Backup = b.dir
 	if b.dir != "" {
@@ -276,6 +292,17 @@ func own(file string) string {
 	return strings.TrimSpace(file)
 }
 
+// markersOut is text with magpie's own begin and end lines made inert, so
+// they can't end its part early. The part holds memory's digest, which an
+// agent, a remote Memory key or a distilled conversation writes: an end
+// line in a memory left the text after it outside magpie's part, read as
+// the user's own instructions, kept after the memory was forgotten, and
+// written again after it on every sync. wanted applies it too, so the
+// part in the file is the text magpie compares it with, not an edit.
+func markersOut(text string) string {
+	return strings.ReplaceAll(text, "<!-- magpie:", "<!-- magpie :")
+}
+
 // withBlock is the file with magpie's part set to text, or taken out for "".
 // A new part goes after what the user has written.
 func withBlock(file, text string) string {
@@ -284,7 +311,7 @@ func withBlock(file, text string) string {
 	before, after = strings.TrimRight(before, "\n"), strings.TrimLeft(after, "\n")
 	block := ""
 	if text != "" {
-		block = blockBegin + "\n" + text + "\n" + blockEnd
+		block = blockBegin + "\n" + markersOut(text) + "\n" + blockEnd
 	}
 	if !ok {
 		before, after = strings.TrimRight(file, "\n"), ""
@@ -332,8 +359,10 @@ func (l *Library) instructionsLost() bool {
 // them, and the parts out there are then the only copy left (#5709, where
 // a start-up apply with an empty Library wiped nine agents' files). It is
 // a write of the page — a take-back, made with the library as the user
-// left it — that takes a part out.
-func (l *Library) syncInstructions(t *Target, b *backups, res *Result, auto bool) {
+// left it — that takes a part out. A file other agents in all read too is
+// written for the one of them switched on (instrOwner), never emptied by
+// another switched off.
+func (l *Library) syncInstructions(t *Target, all []*Target, b *backups, res *Result, auto bool) {
 	if res.unreached(t) {
 		return
 	}
@@ -342,6 +371,14 @@ func (l *Library) syncInstructions(t *Target, b *backups, res *Result, auto bool
 	}
 	id := t.Agent.ID
 	a := l.applied(id)
+	if o := l.instrOwner(t, all); o != "" && o != id {
+		// the file is the part of another agent that reads it, switched
+		// on: Antigravity's app, switched off, took agy's part out of
+		// ~/.gemini/config/GEMINI.md they both read, as soon as agy's
+		// was written (vizmoe42 on X)
+		a.Instructions, a.InstrHash = false, ""
+		return
+	}
 	if slices.Contains(l.Instructions.Agents, id) {
 		// a text that can't be read is unknown, not empty: writing what
 		// is left would take the agent's part out or cut it down (#5709)
@@ -365,6 +402,13 @@ func (l *Library) syncInstructions(t *Target, b *backups, res *Result, auto bool
 		return
 	}
 	file := string(raw)
+	if t.Identity && want != "" && own(strings.ReplaceAll(file, "\r\n", "\n")) == "" {
+		// the agent reads a file with any text in it instead of its own
+		// identity, and seeds that identity only into a missing one: magpie's
+		// part alone would take it away for good (Hermes's SOUL.md, #7551),
+		// so it waits for the agent's file, and a part there goes out
+		want = ""
+	}
 	if l.isSetFile(t.Instructions) {
 		// the agent reads the set's own file, so it has the text already:
 		// magpie writes no part into it, and takes out one written before
@@ -424,7 +468,9 @@ func (l *Library) syncInstructions(t *Target, b *backups, res *Result, auto bool
 		return
 	}
 	if strings.TrimSpace(next) == "" && len(raw) > 0 && own(file) == "" {
-		if auto {
+		// an identity file of magpie's part alone goes whole, so the
+		// agent seeds its own identity into it again (#7551)
+		if auto && !t.Identity {
 			// an apply never takes a whole file away (#5709): what it
 			// empties it empties in place, the file staying for the
 			// agent that reads it
@@ -441,6 +487,30 @@ func (l *Library) syncInstructions(t *Target, b *backups, res *Result, auto bool
 	}
 	a.Instructions, a.InstrHash = want != "", hash(want)
 	res.changed(id)
+}
+
+// instrOwner is the agent whose part the file t's instructions are in
+// holds when it is also the file of other agents in all: the first of
+// them switched on, "" when none is. Antigravity's app and agy both read
+// ~/.gemini/config/GEMINI.md; one switched off takes nothing out of the
+// file the other is switched on for.
+func (l *Library) instrOwner(t *Target, all []*Target) string {
+	p := filepath.Clean(t.Instructions)
+	for _, o := range all {
+		if o.Instructions != "" && o.Field == t.Field && filepath.Clean(o.Instructions) == p && slices.Contains(l.Instructions.Agents, o.Agent.ID) {
+			return o.Agent.ID
+		}
+	}
+	return ""
+}
+
+// wantedIn is what the file t's instructions are in is to hold: the part
+// of the agent switched on for it (instrOwner), else t's agent's own.
+func (l *Library) wantedIn(t *Target, all []*Target) string {
+	if o := l.instrOwner(t, all); o != "" {
+		return l.wanted(o)
+	}
+	return l.wanted(t.Agent.ID)
 }
 
 // AgentInstructions is one agent's instructions file as the page shows it.
@@ -510,7 +580,7 @@ func (l *Library) instructionsView(targets []*Target, asleep []*agent.Agent) *In
 		if o := own(file); o != "" {
 			ai.Own = strings.Count(o, "\n") + 1
 		}
-		if _, have, _, ok := split(file); ok && have != l.wanted(id) && !l.isSetFile(t.Instructions) {
+		if _, have, _, ok := split(file); ok && have != l.wantedIn(t, targets) && !l.isSetFile(t.Instructions) {
 			ai.Edited = true
 		}
 		if t.Override != "" && readText(t.Override) != "" {
@@ -570,8 +640,9 @@ func changeInstructions(f func(l *Library) error) (*Result, error) {
 	if b == nil {
 		b = newBackups()
 	}
-	for _, t := range Targets() {
-		l.syncInstructions(t, b, res, false)
+	all := Targets()
+	for _, t := range all {
+		l.syncInstructions(t, all, b, res, false)
 	}
 	res.Backup = b.dir
 	if b.dir != "" {
@@ -854,6 +925,10 @@ func KeepLinked(ctx context.Context, interval time.Duration) {
 		}
 		// what was ticked for a stopped WSL distro's agents, once it runs
 		keepWoken()
+		// Claude Desktop's remote servers, once it is on magpie's gateway
+		keepDesktopManaged()
+		// an edit made in a subagent's own file (subagent_file.go)
+		keepSubagentFiles()
 		// a git worktree made or removed beside a project follows it
 		keepProjectTrees()
 		// Claude Code's auto-compaction beside a bili plugin magpie
@@ -864,6 +939,9 @@ func KeepLinked(ctx context.Context, interval time.Duration) {
 		// the skills and prompts of a Remote magpie's Library, when
 		// switched on (borrow.go)
 		keepBorrowed(ctx)
+		// the models a Remote magpie's agents are on, for the agents
+		// here still on them (agent/remote_picks.go)
+		agent.FollowRemotePicks(ctx)
 		// once a day, what agents saved to memory meanwhile
 		if res, err := PublishMemory(true); err != nil {
 			log.Println("library: memory:", err)

@@ -6,7 +6,9 @@ package gui
 // config has now, and putting one in, or back, on their say.
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"hash/fnv"
 	"net/http"
 	"slices"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/codexcat"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/settings"
@@ -88,9 +91,48 @@ type tuneOwn struct {
 }
 
 type tuneAgent struct {
+	// Agent is the install's id, as /api/state has it: "claude", "codex",
+	// or a WSL distro's Claude Code (claude@wsl:<distro>), whose card
+	// reads and changes the distro's settings.json (#7460: the card read
+	// and wrote Windows' file for a Claude Code run in WSL)
 	Agent  string       `json:"agent"`
 	Calls  int          `json:"calls"`
 	Advice []tuneAdvice `json:"advice"`
+}
+
+// tuneClaude is a Claude Code's settings as its card reads them: this
+// computer's (hostClaude), or a WSL distro's (agent.ClaudeSettings).
+type tuneClaude interface {
+	TuneRead(knob, model string) (agent.TuneSetting, error)
+	TuneKept() []agent.TuneKnob
+	TuneCacheHere() []agent.TuneKnob
+}
+
+// hostClaude is this computer's Claude Code, under home ("" for the
+// user's).
+type hostClaude string
+
+func (h hostClaude) TuneRead(knob, model string) (agent.TuneSetting, error) {
+	return agent.TuneRead(string(h), "claude", knob, model)
+}
+func (h hostClaude) TuneKept() []agent.TuneKnob      { return agent.TuneKept(string(h), "claude") }
+func (h hostClaude) TuneCacheHere() []agent.TuneKnob { return agent.TuneCacheHere(string(h)) }
+
+// tuneWSLClaudes are the Claude Codes in WSL distros running now; a var
+// for tests.
+var tuneWSLClaudes = agent.TuneWSLClaudes
+
+// tuneClaudeHere says Claude Code is installed on this computer (agent.
+// ClaudeHere); a var for tests.
+var tuneClaudeHere = agent.ClaudeHere
+
+// tuneCallsKey is the agent a file's calls are advised under: a WSL
+// distro's Claude Code by its own id, apart from this computer's.
+func tuneCallsKey(agentID, wsl string) string {
+	if agentID == "claude" && wsl != "" {
+		return "claude@wsl:" + wsl
+	}
+	return agentID
 }
 
 type tuneState struct {
@@ -118,13 +160,43 @@ func tuneOf(cs []sessions.Call, days int, home string) tuneState {
 func adviseOf(by map[string][]tune.Call, days int, home string) tuneState {
 	out := tuneState{Days: days, Agents: []tuneAgent{}}
 	weigh := pricedWeights(settings.Load())
-	for _, name := range []string{"claude", "codex"} {
-		calls := by[name]
-		kept := agent.TuneKept(home, name)
-		if name == "claude" {
-			// the cache this computer's Claude Code keeps, with or without
-			// calls read here, its way back to 5 minutes with it
-			here := agent.TuneCacheHere(home)
+	// each Claude Code its own card, a WSL distro's on its own settings
+	// (#7460), then Codex
+	type install struct {
+		key    string
+		claude tuneClaude
+	}
+	installs := []install{{key: "claude", claude: hostClaude(home)}}
+	wsls := tuneWSLClaudes()
+	for _, w := range wsls {
+		installs = append(installs, install{key: w.ID, claude: w.Settings})
+	}
+	installs = append(installs, install{key: "codex"})
+	for _, in := range installs {
+		name, calls := "codex", by[in.key]
+		if in.claude != nil {
+			name = "claude"
+		}
+		var kept []agent.TuneKnob
+		if in.claude == nil {
+			kept = agent.TuneKept(home, name)
+		} else {
+			kept = in.claude.TuneKept()
+			// the cache this Claude Code keeps, with or without calls
+			// read here, its way back to 5 minutes with it
+			here := in.claude.TuneCacheHere()
+			if in.key == "claude" && len(calls) == 0 && (len(wsls) > 0 || !tuneClaudeHere(home)) {
+				// this computer's with no calls, beside a WSL distro's or
+				// with no Claude Code installed here: a cache nothing set
+				// here is no Claude Code of this computer's, only a folder
+				// (#8171: Windows' 5 minutes beside the distro's 1 hour,
+				// for a Claude Code run in WSL only; #8114: a ~/.claude
+				// holding only the Library's files, with no Claude Code at
+				// all); one set here, or magpie's, keeps its row
+				here = slices.DeleteFunc(here, func(k agent.TuneKnob) bool {
+					return k.Setting.Value == "" && !k.Setting.Ours && k.Setting.Locked == ""
+				})
+			}
 			for _, k := range kept {
 				if !slices.ContainsFunc(here, func(o agent.TuneKnob) bool { return o.Knob == k.Knob && o.Model == k.Model }) {
 					here = append(here, k)
@@ -135,7 +207,7 @@ func adviseOf(by map[string][]tune.Call, days int, home string) tuneState {
 		if len(calls) == 0 && len(kept) == 0 {
 			continue
 		}
-		ta := tuneAgent{Agent: name, Calls: len(calls), Advice: []tuneAdvice{}}
+		ta := tuneAgent{Agent: in.key, Calls: len(calls), Advice: []tuneAdvice{}}
 		switch name {
 		case "claude":
 			models := map[string][]tune.Call{}
@@ -149,7 +221,7 @@ func adviseOf(by map[string][]tune.Call, days int, home string) tuneState {
 				}
 			}
 			for m, mc := range models {
-				s, err := agent.TuneRead(home, name, agent.TuneCompact, m)
+				s, err := in.claude.TuneRead(agent.TuneCompact, m)
 				if err != nil {
 					continue
 				}
@@ -175,7 +247,7 @@ func adviseOf(by map[string][]tune.Call, days int, home string) tuneState {
 				knob  string
 				calls []tune.Call
 			}{{agent.TuneCache, main}, {agent.TuneSubCache, side}} {
-				s, err := agent.TuneRead(home, name, k.knob, "")
+				s, err := in.claude.TuneRead(k.knob, "")
 				if err != nil {
 					continue
 				}
@@ -281,7 +353,8 @@ func pricedWeights(st settings.Settings) tune.Weigh {
 // (window 0): the largest prompt it had been sent was taken for its
 // window, and a 1M model set to compact at 750K was offered no more than
 // 412K (zhemu on Discord). Codex's own models, outside magpie's catalog,
-// run to 272K or the largest prompt seen, as before.
+// run to the window Codex's catalog gives them (codexcat.OwnWindow, 272K
+// when it has none) or the largest prompt seen.
 func codexWindow(calls []tune.Call, st settings.Settings, entries []provider.Entry, find func(string) (provider.Group, []provider.Member, bool)) (window, told int, own string, apart []tuneOwn) {
 	byID := make(map[string]provider.Entry, len(entries))
 	for _, e := range entries {
@@ -296,7 +369,9 @@ func codexWindow(calls []tune.Call, st settings.Settings, entries []provider.Ent
 		e, ok := byID[strings.TrimPrefix(m, "magpie/")]
 		switch {
 		case !ok:
-			window = max(window, 272000, p)
+			// Codex's own model: the window its catalog gives it (GPT-6.1
+			// Terra's 500K), else 272K
+			window = max(window, cmp.Or(codexcat.OwnWindow(m), 272000), p)
 		case e.Context <= 0:
 			unknown = true
 		default:
@@ -307,7 +382,7 @@ func codexWindow(calls []tune.Call, st settings.Settings, entries []provider.Ent
 				held = max(held, at)
 				continue
 			}
-			at := st.Working(e.Context)
+			at := codexcat.Working(st, e.ID, e.Context)
 			if n := provider.CompactFor(st, e, find); n > 0 {
 				at = min(e.Context, n)
 			}
@@ -363,20 +438,38 @@ func tuneRoutes(mux *http.ServeMux) {
 			fail(rw, err)
 			return
 		}
-		if err := agent.TuneApply("", in.Agent, in.Knob, in.Model, in.Value); err != nil {
+		s, err := tuneChange(in.Agent, in.Knob, in.Model, func(c *agent.ClaudeSettings) error {
+			if c == nil {
+				return agent.TuneApply("", in.Agent, in.Knob, in.Model, in.Value)
+			}
+			return c.TuneApply(in.Knob, in.Model, in.Value)
+		})
+		if err != nil {
 			fail(rw, err)
 			return
 		}
-		tuneForget()
-		s, _ := agent.TuneRead("", in.Agent, in.Knob, in.Model)
 		writeJSON(rw, s)
 	})
 	// Claude Code's prompt cache picked in its settings: "5m", "1h", or ""
 	// for Claude Code's own default (agent.ClaudeCacheSet)
+	mux.HandleFunc("GET /api/settings/claude-options/{id}", func(rw http.ResponseWriter, r *http.Request) {
+		options, err := claudeOptionsFor(r.PathValue("id"))
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, claudeOptionsState(options))
+	})
 	mux.HandleFunc("POST /api/settings/claude-cache", func(rw http.ResponseWriter, r *http.Request) {
-		var in struct{ Knob, Value string }
+		var in struct{ Agent, Knob, Value string }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
+			return
+		}
+		if in.Agent != "" {
+			changeClaudeOptions(rw, in.Agent, func(options *agent.ClaudeSettings) error {
+				return options.SetCache(in.Knob, in.Value)
+			})
 			return
 		}
 		if err := agent.ClaudeCacheSet("", in.Knob, in.Value); err != nil {
@@ -389,9 +482,18 @@ func tuneRoutes(mux *http.ServeMux) {
 	// Claude Code's commit trailer (Co-Authored-By) on or off
 	// (agent.ClaudeAttributionSet; 9_bishi on X)
 	mux.HandleFunc("POST /api/settings/claude-attribution", func(rw http.ResponseWriter, r *http.Request) {
-		var in struct{ On bool }
+		var in struct {
+			Agent string
+			On    bool
+		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
+			return
+		}
+		if in.Agent != "" {
+			changeClaudeOptions(rw, in.Agent, func(options *agent.ClaudeSettings) error {
+				return options.SetAttribution(in.On)
+			})
 			return
 		}
 		if err := agent.ClaudeAttributionSet("", in.On); err != nil {
@@ -399,6 +501,25 @@ func tuneRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(rw, settingsState())
+	})
+	// what Codex's config.toml sets before magpie, taken over on the
+	// user's click (agent.TuneTakeOver): Undo puts it back
+	mux.HandleFunc("POST /api/tune/takeover", func(rw http.ResponseWriter, r *http.Request) {
+		if gatewayRefused(rw) {
+			return
+		}
+		var in change
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := agent.TuneTakeOver("", in.Agent); err != nil {
+			fail(rw, err)
+			return
+		}
+		tuneForget()
+		s, _ := agent.TuneRead("", in.Agent, agent.TuneCompact, "")
+		writeJSON(rw, s)
 	})
 	mux.HandleFunc("POST /api/tune/undo", func(rw http.ResponseWriter, r *http.Request) {
 		if gatewayRefused(rw) {
@@ -409,14 +530,44 @@ func tuneRoutes(mux *http.ServeMux) {
 			fail(rw, err)
 			return
 		}
-		if err := agent.TuneUndo("", in.Agent, in.Knob, in.Model); err != nil {
+		s, err := tuneChange(in.Agent, in.Knob, in.Model, func(c *agent.ClaudeSettings) error {
+			if c == nil {
+				return agent.TuneUndo("", in.Agent, in.Knob, in.Model)
+			}
+			return c.TuneUndo(in.Knob, in.Model)
+		})
+		if err != nil {
 			fail(rw, err)
 			return
 		}
-		tuneForget()
-		s, _ := agent.TuneRead("", in.Agent, in.Knob, in.Model)
 		writeJSON(rw, s)
 	})
+}
+
+// tuneChange makes a change of the card's to the agent id, and reads the
+// setting back. This computer's Claude Code and Codex are agent's own
+// (change gets nil); another Claude Code, one in a WSL distro, is changed
+// in its settings.json, found as the agent sheet finds it
+// (claudeOptionsFor), never in this computer's (#7460).
+func tuneChange(id, knob, model string, change func(*agent.ClaudeSettings) error) (agent.TuneSetting, error) {
+	if id == "claude" || id == "codex" {
+		if err := change(nil); err != nil {
+			return agent.TuneSetting{}, err
+		}
+		tuneForget()
+		s, _ := agent.TuneRead("", id, knob, model)
+		return s, nil
+	}
+	c, err := claudeOptionsFor(id)
+	if err != nil {
+		return agent.TuneSetting{}, err
+	}
+	if err := change(c); err != nil {
+		return agent.TuneSetting{}, err
+	}
+	tuneForget()
+	s, _ := c.TuneRead(knob, model)
+	return s, nil
 }
 
 // tuneKept is what tune has read of the Claude Code and Codex files: each
@@ -435,7 +586,7 @@ var tuneKept = struct {
 type tuneFile struct {
 	size  int64
 	mod   time.Time
-	agent string
+	agent string // tuneCallsKey's
 	calls []tune.Call
 	// msgs: each of its calls' message, hashed, the failed ones too; at
 	// is where calls[i]'s own is
@@ -486,6 +637,7 @@ func msgHash(s string) uint64 {
 
 // tuneCallsSince is each agent's calls since, as sessions.Calls has them:
 // a message a resumed Claude Code session copied is the earlier file's.
+// A WSL distro's Claude Code's are under its own id (tuneCallsKey).
 func tuneCallsSince(since time.Time) map[string][]tune.Call {
 	var srcs []sessions.CallSource
 	for _, s := range sessions.CallSources() {
@@ -505,13 +657,14 @@ func tuneCallsSince(since time.Time) map[string][]tune.Call {
 	on := make(map[string]bool, len(srcs))
 	for _, s := range srcs {
 		on[s.Path] = true
-		if f, ok := tuneKept.files[s.Path]; ok && f.size == s.Size && f.mod.Equal(s.Modified) && f.agent == s.Agent {
+		key := tuneCallsKey(s.Agent, s.WSL)
+		if f, ok := tuneKept.files[s.Path]; ok && f.size == s.Size && f.mod.Equal(s.Modified) && f.agent == key {
 			continue
 		}
 		if tuneRead != nil {
 			tuneRead(s.Path)
 		}
-		f := tuneFile{size: s.Size, mod: s.Modified, agent: s.Agent}
+		f := tuneFile{size: s.Size, mod: s.Modified, agent: key}
 		cs := sessions.ReadCallSource(s)
 		f.msgs = make([]uint64, len(cs))
 		for i, c := range cs {
@@ -560,13 +713,54 @@ type claudeCacheJSON struct {
 }
 
 func claudeCacheState() []claudeCacheJSON {
+	return claudeCacheValues(func(knob string) (agent.TuneSetting, error) {
+		return agent.TuneRead("", "claude", knob, "")
+	})
+}
+
+func claudeCacheValues(read func(string) (agent.TuneSetting, error)) []claudeCacheJSON {
 	var out []claudeCacheJSON
 	for _, knob := range []string{agent.TuneCache, agent.TuneSubCache} {
-		s, err := agent.TuneRead("", "claude", knob, "")
+		s, err := read(knob)
 		if err != nil {
 			continue
 		}
 		out = append(out, claudeCacheJSON{Knob: knob, Value: s.Value, Locked: s.Locked})
 	}
 	return out
+}
+
+type claudeOptionsJSON struct {
+	Cache       []claudeCacheJSON `json:"claudeCache"`
+	Attribution string            `json:"claudeAttribution"`
+}
+
+func claudeOptionsState(options *agent.ClaudeSettings) claudeOptionsJSON {
+	return claudeOptionsJSON{Cache: claudeCacheValues(options.Cache), Attribution: options.Attribution()}
+}
+
+func claudeOptionsFor(id string) (*agent.ClaudeSettings, error) {
+	selected, err := agentNamed(id)
+	if err != nil {
+		return nil, err
+	}
+	if selected.ID != id {
+		return nil, fmt.Errorf("unknown agent %q", id)
+	}
+	return selected.ClaudeSettings()
+}
+
+func changeClaudeOptions(rw http.ResponseWriter, id string, change func(*agent.ClaudeSettings) error) {
+	options, err := claudeOptionsFor(id)
+	if err == nil {
+		err = change(options)
+	}
+	if err != nil {
+		fail(rw, err)
+		return
+	}
+	// the Context tab's cards show every Claude Code's cache, a WSL
+	// distro's too (#7460)
+	tuneForget()
+	writeJSON(rw, claudeOptionsState(options))
 }

@@ -5,7 +5,9 @@
 // servers and skills magpie gives the agents). Sign-ins (subscription
 // accounts and the plugins') are in it only when the user asks for them
 // (WithSignIns): each is the sign-in of an agent on this machine, and
-// without them each machine signs in on its own.
+// without them each machine signs in on its own. The usage history is in
+// it when asked for (WithUsage), as the CLI and the Settings page's Export
+// do unless told not to; a sync's and an automatic backup's never have it.
 //
 // The file is JSON: a header naming how it is sealed, and the bundle
 // encrypted with AES-256-GCM under a key derived from the passphrase with
@@ -13,6 +15,8 @@
 package backup
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -22,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"os"
@@ -39,6 +44,7 @@ import (
 	"github.com/yetone/magpie/internal/profile"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/usage"
 )
 
 // Ext is the extension backups are saved with.
@@ -112,6 +118,70 @@ type Bundle struct {
 	// put back, memory by memory, never put over what is there. Nil from
 	// a magpie before it, or with no memory.
 	Memory *memory.Bundle `json:"memory,omitempty"`
+	// Usage is the history of the calls made here and of the accounts'
+	// windows (WithUsage): merged where it is put back, never put over
+	// what is there. Nil when left out, and from a magpie before it.
+	Usage *Usage `json:"usage,omitempty"`
+	// AgentFiles are the agents' own settings (Claude Code's
+	// settings.json, Codex's config.toml, Pi's settings.json), key by key,
+	// with magpie's own keys, the Library's and every secret left out
+	// (library.CollectAgentFiles): only when the user asked for them
+	// (WithAgentFiles). Nil otherwise, and from a magpie before them.
+	AgentFiles *[]library.AgentFile `json:"agentFiles,omitempty"`
+}
+
+// Usage is the usage history a backup carries, so a restore on a new
+// computer has it (JasonLeeForOnly on Discord): usage.jsonl's lines,
+// gzipped (usage.LogBackup), and the quota cards' history as
+// provider.QuotaHistoryData keeps it, gzipped too.
+type Usage struct {
+	Calls  int    `json:"calls"`            // how many lines Log has
+	Log    []byte `json:"log,omitempty"`    // gzipped usage.jsonl
+	Quotas []byte `json:"quotas,omitempty"` // gzipped quota-history.json
+}
+
+// WithUsage puts this computer's usage history in b. A log that can't be
+// read is an error, never none.
+func WithUsage(b *Bundle) error {
+	lines, n, err := usage.LogBackup()
+	if err != nil {
+		return err
+	}
+	u := &Usage{Calls: n, Log: lines}
+	if q := provider.QuotaHistoryData(); len(q) > 0 {
+		var z bytes.Buffer
+		w, _ := gzip.NewWriterLevel(&z, gzip.BestCompression)
+		w.Write(q)
+		if err := w.Close(); err != nil {
+			return err
+		}
+		u.Quotas = z.Bytes()
+	}
+	b.Usage = u
+	return nil
+}
+
+// restoreUsage merges u into this computer's usage history, and says how
+// many calls it added.
+func restoreUsage(u *Usage) (int, error) {
+	n, err := usage.MergeLog(u.Log)
+	if err != nil {
+		return n, err
+	}
+	if len(u.Quotas) > 0 {
+		zr, err := gzip.NewReader(bytes.NewReader(u.Quotas))
+		if err != nil {
+			return n, err
+		}
+		q, err := io.ReadAll(zr)
+		if err != nil {
+			return n, err
+		}
+		if err := provider.MergeQuotaHistory(q, time.Now()); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
 }
 
 // WithSignIns puts this computer's sign-ins in b. One that can't be read
@@ -123,6 +193,15 @@ func WithSignIns(b *Bundle) error {
 	}
 	b.SignIns = s
 	return nil
+}
+
+// WithAgentFiles puts the agents' own settings here in b.
+func WithAgentFiles(b *Bundle) {
+	fs := library.CollectAgentFiles()
+	if fs == nil {
+		fs = []library.AgentFile{}
+	}
+	b.AgentFiles = &fs
 }
 
 type envelope struct {
@@ -238,7 +317,11 @@ func Collect(keys bool, app string) (Bundle, error) {
 			}
 		}
 	}
-	plugins := provider.Carried(keys)
+	// one that can't be read stops it too, as providers.json does
+	plugins, err := provider.Carried(keys)
+	if err != nil {
+		return b, err
+	}
 	if plugins == nil {
 		plugins = []plugin.Entry{} // none, as against a file that carries no list
 	}
@@ -269,11 +352,17 @@ func Collect(keys bool, app string) (Bundle, error) {
 		}
 		// the saved proxies hold passwords and are this computer's own (KeepOwn)
 		s.Proxies = nil
+		// as is the update webhook, whose address and token are its keys
+		s.UpdateHook, s.UpdateHookToken = "", ""
 		if !keys {
 			s.LANKey, s.LANKeyID = "", ""
 			s.OTel.Headers = nil
 			s.GitHubToken = ""
 			s.BarkKey = ""
+			// a bot's token and its chat go together: a chat with another
+			// machine's token would be half a channel
+			s.TelegramToken, s.TelegramChat, s.DiscordWebhook = "", "", ""
+			s.PushoverToken, s.PushoverUser = "", ""
 		}
 		b.Settings = &s
 	}
@@ -293,7 +382,7 @@ func Collect(keys bool, app string) (Bundle, error) {
 	if !keys && b.Library != nil {
 		b.Library.WithoutSecrets(Secret)
 	}
-	// a memory.json that can't be read stops it too: unknown, not none
+	// memory that can't be read stops it too: unknown, not none
 	if b.Memory, err = memory.Collect(); err != nil {
 		return b, fmt.Errorf("memory: %w", err)
 	}
@@ -306,8 +395,8 @@ func Secret(name string) bool { return provider.SecretHeader(name) }
 
 func withoutKeys(p provider.Provider) provider.Provider {
 	p.Key, p.KeyName, p.Keys, p.KeyProtocol, p.KeyWeight, p.KeyPlan = "", "", nil, "", 0, ""
-	p.BalanceToken = ""
-	p.AccessKeyID, p.SecretAccessKey = "", ""
+	p.BalanceToken, p.KeyBalanceAuth = "", nil
+	p.AccessKeyID, p.SecretAccessKey, p.SessionToken = "", "", ""
 	if len(p.Headers) > 0 {
 		h := map[string]string{}
 		for k, v := range p.Headers {
@@ -380,6 +469,12 @@ func Open(data []byte, pass string) (Bundle, error) {
 	if err := json.Unmarshal(plain, &b); err != nil {
 		return Bundle{}, err
 	}
+	if b.Plugins != nil {
+		// a magpie before #8194 carried a git spec's token: never
+		// installed, kept or sent on with it
+		ps := plugin.EntriesWithoutUsers(*b.Plugins)
+		b.Plugins = &ps
+	}
 	return b, nil
 }
 
@@ -418,10 +513,17 @@ type Parts struct {
 	// Memory merges the backup's memory into this computer's
 	// (memory.Put): a memory here is never taken away by it.
 	Memory bool
+	// Usage merges the backup's usage history into this computer's
+	// (usage.MergeLog): a call here already is never added again.
+	Usage bool
+	// AgentFiles puts the backup's agents' own settings in, when it has
+	// them (library.PutAgentFiles: a key here is never taken out, and each
+	// file is copied aside before it is written).
+	AgentFiles bool
 }
 
 // All is every part.
-var All = Parts{Providers: true, Settings: true, Profiles: true, Agents: true, Library: true, SignIns: true, Memory: true}
+var All = Parts{Providers: true, Settings: true, Profiles: true, Agents: true, Library: true, SignIns: true, Memory: true, Usage: true, AgentFiles: true}
 
 // Result says what a restore did.
 type Result struct {
@@ -432,14 +534,17 @@ type Result struct {
 	SignIn []string `json:",omitempty"`
 	// Plugins are the plugins installed for it, PluginErrors why the others
 	// couldn't be, by spec
-	Plugins         []string          `json:",omitempty"`
-	PluginErrors    map[string]string `json:",omitempty"`
-	Settings        bool
-	Profiles        int
-	Agents          int               // agent fields changed
-	Skipped         []string          // agent fields left alone: the agent is not on this machine, or the value failed
-	Library         bool              // the library was put in
-	Memory          bool              `json:",omitempty"` // memory changed: the backup's merged in
+	Plugins      []string          `json:",omitempty"`
+	PluginErrors map[string]string `json:",omitempty"`
+	Settings     bool
+	Profiles     int
+	Agents       int      // agent fields changed
+	Skipped      []string // agent fields left alone: the agent is not on this machine, or the value failed
+	Library      bool     // the library was put in
+	Memory       bool     `json:",omitempty"` // memory changed: the backup's merged in
+	// Usage is how many of the backup's calls were added to the usage
+	// history here; nil when it had none, or they weren't asked for.
+	Usage           *int              `json:",omitempty"`
 	LibraryProblems []library.Problem `json:",omitempty"` // what of it couldn't be given to an agent
 	// SignIns is what putting the backup's sign-ins in did; nil when it
 	// had none, or they weren't asked for.
@@ -447,6 +552,9 @@ type Result struct {
 	// SignInsLocked: the backup has sign-ins sealed with a passphrase
 	// other than the one set now, so they were left out.
 	SignInsLocked bool `json:",omitempty"`
+	// AgentFiles is what putting the agents' own settings in did; nil
+	// when the backup had none, or they weren't asked for.
+	AgentFiles *library.AgentFilesResult `json:",omitempty"`
 }
 
 // Restore puts the chosen parts of the bundle in. Providers come first, so
@@ -529,7 +637,12 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 		if !keys {
 			s.LANKey, s.LANKeyID = cur.LANKey, cur.LANKeyID
 			s.GitHubToken = cur.GitHubToken
-			s.BarkKey = cur.BarkKey
+			// a key stays with the server it is sent to, as the OTLP
+			// headers below do: a backup's own Bark or Telegram Bot API
+			// server would be handed this machine's key or bot token
+			s.BarkServer, s.BarkKey = cur.BarkServer, cur.BarkKey
+			s.TelegramToken, s.TelegramChat, s.TelegramAPI, s.DiscordWebhook = cur.TelegramToken, cur.TelegramChat, cur.TelegramAPI, cur.DiscordWebhook
+			s.PushoverToken, s.PushoverUser = cur.PushoverToken, cur.PushoverUser
 			s.OTel.Headers = nil
 			if strings.TrimRight(strings.TrimSpace(s.OTel.Endpoint), "/") == cur.OTel.Endpoint {
 				s.OTel.Headers = cur.OTel.Headers
@@ -631,6 +744,13 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 		}
 		r.Library, r.LibraryProblems = true, res.Problems
 	}
+	if parts.AgentFiles && b.AgentFiles != nil {
+		res, err := library.PutAgentFiles(*b.AgentFiles)
+		if err != nil {
+			return r, fmt.Errorf("the agents' settings: %w", err)
+		}
+		r.AgentFiles = res
+	}
 	if parts.Memory && b.Memory != nil {
 		changed, err := memory.Put(b.Memory)
 		if err != nil {
@@ -643,6 +763,13 @@ func Restore(b Bundle, parts Parts) (Result, error) {
 				log.Printf("backup: memory digest: %v", err)
 			}
 		}
+	}
+	if parts.Usage && b.Usage != nil {
+		n, err := restoreUsage(b.Usage)
+		if err != nil {
+			return r, fmt.Errorf("the usage history: %w", err)
+		}
+		r.Usage = &n
 	}
 	return r, nil
 }

@@ -204,6 +204,7 @@
 
     <h2 id="models"><a class="anchor" href="#models">モデルを選ぶ</a></h2>
     <p>Cherry Studio はプロバイダのモデル一覧を <code>/v1/models</code> から取得するので、magpie プロバイダには magpie のすべてのモデルが <code>プロバイダ/モデル</code> の名前（例：<code>deepseek/deepseek-v4-pro</code>）で並びます。使いたいモデルを Cherry Studio の magpie プロバイダに追加し、チャットでほかのモデルと同じように選びます。</p>
+    <p>一覧には magpie の画像・動画モデルも入ります。Cherry Studio はその多く（gpt-image-2、Gemini の画像モデル、Imagen、Seedream、Grok Imagine…）を名前で見分け、チャットではなく<span class="ui">ペイント</span>ページに出します。見分けられないモデルは、magpie プロバイダでそのモデルの設定を開き、画像生成にチェックを入れます。</p>
     <p>あとで magpie に追加したプロバイダは、Cherry Studio が次に一覧を取得したときに出ます。Cherry Studio 側の変更は要りません。一つのモデルの裏の複数アカウント、429 後の休止、フェイルオーバーは、ほかのエージェントと同じように働きます。</p>
 
     <h2 id="cli"><a class="anchor" href="#cli">ターミナルから</a></h2>
@@ -214,7 +215,7 @@
     <p>Cherry Studio にゲートウェイのアドレスのプロバイダができると、行にはボタンの代わりに <span class="ui">magpie</span> と出ます。magpie は Cherry Studio 2.x のデータベースを読み取り専用で読んで判断します。Cherry Studio 1.x はプロバイダを magpie が読まない場所に保存するため、ボタンは残ります。</p>
 
     <h2 id="usage"><a class="anchor" href="#usage">使用量とキー</a></h2>
-    <p>ゲートウェイを共有していなければ、リンクのキーは Cherry Studio 専用なので、そのリクエストは magpie の使用量で Cherry Studio の分として、コーディングエージェントとは別に数えられます。ネットワークでゲートウェイを共有してゲートウェイキーを使っている場合は、そこで使えるキーがリンクに入ります。</p>
+    <p>ゲートウェイを共有していなければ、リンクのキーは Cherry Studio 専用なので、そのリクエストは magpie の使用量で Cherry Studio の分として、ほかのエージェントとは別に数えられます。ネットワークでゲートウェイを共有してゲートウェイキーを使っている場合は、そこで使えるキーがリンクに入ります。</p>
 
     <h2 id="faq"><a class="anchor" href="#faq">よくある質問</a></h2>
     <h3>Cherry Studio で Claude や ChatGPT を使うのに API キーは要りますか？</h3>
@@ -228,7 +229,7 @@
     <h3>magpie のエージェントタブに Cherry Studio がありません。</h3>
     <p>Cherry Studio をこのコンピュータで一度起動すると表示されます。Cherry Studio を一度開いてから、もう一度見てください。</p>
 
-    <p style="margin-top:48px">同じモデルを別のデスクトップアプリでも：<a href="/docs/ja/aionui">AionUi を任意のモデルで</a>。コーディングエージェントも使う場合は <a href="/docs/ja/subscriptions">どのエージェントでもサブスクを使う</a>と<a href="/docs/ja/start">はじめに</a>を参照してください。エラーが出るときは <a href="/docs/ja/troubleshooting">よくあるエラーの直し方</a>、または <a href="https://discord.gg/vGSnD3ZKQF">Discord</a> で質問してください。</p>
+    <p style="margin-top:48px">同じモデルを別のデスクトップアプリでも：<a href="/docs/ja/aionui">AionUi を任意のモデルで</a>。ほかのエージェントも使う場合は <a href="/docs/ja/subscriptions">どのエージェントでもサブスクを使う</a>と<a href="/docs/ja/start">はじめに</a>を参照してください。エラーが出るときは <a href="/docs/ja/troubleshooting">よくあるエラーの直し方</a>、または <a href="https://discord.gg/vGSnD3ZKQF">Discord</a> で質問してください。</p>
   </article>
 </main>
 

@@ -10,13 +10,15 @@
 // port, 1024 up, is typed here; magpie moves its gateway there and every
 // agent it connected with it, or says why it can't (another program has
 // it). MAGPIE_ADDR, a whole host:port, comes first and the field shows it,
-// off (Chicring on Discord: the row was titled a port while it showed one).
+// off, the row titled an address then (Chicring on Discord: the row was
+// titled a port while it showed one).
 let portDraft = { value: null, err: "" };
 // portSays is the gateway's word on a port it couldn't take, in the page's
 // language: it says the port, so it is matched rather than looked up
 function portSays(m) {
   let x;
   if ((x = /^port (\d+) is in use by another program/.exec(m))) return t("Port {p} is in use by another program: pick another one", { p: x[1] });
+  if ((x = /^port (\d+) is reserved by Windows/.exec(m))) return t("Windows reserves port {p} for Hyper-V, WSL or Docker: pick another one", { p: x[1] });
   if ((x = /^another magpie serves the gateway at (\S+):/.exec(m))) return t("Another magpie serves the gateway at {url}: set its port there, or quit it first", { url: x[1] });
   if (/from 1024 to 65535/.test(m)) return t("A port is a number from 1024 to 65535");
   return t(m);
@@ -25,14 +27,18 @@ function renderPort(s) {
   const box = $("#portList");
   const r = el("div", "row pref port-row");
   const who = el("div", "who");
-  who.append(el("div", "name", t("Gateway address")));
+  // a port is all that is typed here, so it is called one; MAGPIE_ADDR's
+  // whole host:port is an address (the owner, 11-12: the row titled an
+  // address over a field that takes 3425)
+  const title = t(s.addrEnv ? "Gateway address" : "Gateway port");
+  who.append(el("div", "name", title));
   const sub = el("div", "sub");
   const d = portDraft;
   const now = s.addrEnv ? "" : String(s.port || 3425);
   const field = input(d.value ?? now, "3425");
   field.className = "words gateway-port";
   field.inputMode = "numeric";
-  field.setAttribute("aria-label", t("Gateway address"));
+  field.setAttribute("aria-label", title);
   const save = el("button", "text", t("Apply"));
   if (s.addrEnv) {
     field.value = s.addrEnv;
@@ -77,12 +83,16 @@ function renderPort(s) {
 // renderBareIds: Model ids without the provider (settings.bareModelIDs,
 // love1sbug on X, moving from CLIProxyAPI): the gateway's /v1/models
 // lists each model by its own id as well, gpt-5.6-sol beside
-// codex/gpt-5.6-sol. Posted on its own; off by default.
+// codex/gpt-5.6-sol. Only lists it by that id alone, in place of the
+// provider/model ids it stands for (settings.bareModelIDsOnly, qQianye on
+// X: a Docker magpie's client listed every model twice, and a gateway has
+// no Agents page to pick models on). Posted on its own; off by default.
 function renderBareIds(s) {
   renderBusyLoad(s); // Models › Routing's row
   renderContextCap(s);
-  $("#bareIdsSegs").replaceChildren(segs([[false, t("Off")], [true, t("On")]], !!s.bareModelIDs, (on) =>
-    writingPrefs(api("settings/bare-ids", { on })).then((ns) => { prefs = state.settings = ns; renderSettings(); })
+  const now = !s.bareModelIDs ? "off" : s.bareModelIDsOnly ? "only" : "on";
+  $("#bareIdsSegs").replaceChildren(segs([["off", t("Off")], ["on", t("On")], ["only", t("Only")]], now, (v) =>
+    writingPrefs(api("settings/bare-ids", { on: v !== "off", only: v === "only" })).then((ns) => { prefs = state.settings = ns; renderSettings(); })
       .catch((e) => { status(t(e.message), "err"); renderSettings(); })));
 }
 
@@ -408,7 +418,10 @@ function httpsSays(m) {
 function renderHTTPS(s, asked) {
   const box = $("#httpsList");
   if (!box) return;
-  if (!asked) api("settings/https").then((h) => { httpsState = h; renderHTTPS(prefs, true); }).catch(() => {});
+  // asked while the rows can show, and again once the saved switch moves
+  // from what it said: every Settings draw asking cost a request a draw,
+  // and a page's write counts read it as a write (#6709)
+  if (!asked && s && (s.lan || s.onNetwork || s.https) && (!httpsState || !httpsState.on !== !s.https)) api("settings/https").then((h) => { httpsState = h; renderHTTPS(prefs, true); }).catch(() => {});
   const h = httpsState;
   if (!s || !h || (!s.lan && !s.onNetwork && !h.on)) return void box.replaceChildren();
   const post = (what, body) => writingPrefs(api("settings/https" + what, body))
@@ -577,6 +590,46 @@ function sideLAN(g) {
   const pub = g.publicURL && !(g.lazyCatBox && g.publicURL === g.lazyCat) ? g.publicURL : "";
   return u[0] && (pub || (u.includes(lanWant) ? lanWant : u[0]));
 }
+// mcpFar: where other machines reach the gateway, from Settings' read, and
+// how it is named (addrWho); none while magpie isn't shared (xzhih on X:
+// Settings' MCP server addresses said 127.0.0.1 on a server)
+function mcpFar(s) {
+  const g = { ...s, url: s.gateway, container: s.lanContainer, containerHost: s.lanContainerHost, lazyCat: s.lanLazyCat, lazyCatBox: s.lanLazyCatBox };
+  const url = s.lan ? sideLAN(g) : web && s.publicURL;
+  return url && { url, who: addrWho(g, url, gwLAN(g).others) };
+}
+// mcpLan: whether Settings' MCP servers are shown at the far address: the
+// pick of mcpWhere, a page other machines opened starting there
+function mcpLan() {
+  try { return (localStorage.getItem("magpie.mcpWhere") || (web ? "lan" : "this")) === "lan"; } catch { return web; }
+}
+// mcpBase: the gateway's address for Settings' MCP servers; "" when there
+// is no far address, and mcpAddress goes on as before
+function mcpBase(s) {
+  const far = mcpFar(s);
+  return far && (mcpLan() ? far.url : s.gateway || providers?.gateway?.url || `http://127.0.0.1:${s.port || 3425}`);
+}
+// mcpWhere: the This computer / far address switch beside an MCP server's
+// address, none while there is only one; redo draws the page again
+function mcpWhere(s, redo) {
+  const far = mcpFar(s);
+  return far ? [segs([["this", t("This computer")], ["lan", far.who]], mcpLan() ? "lan" : "this", (v) => { keepPick("magpie.mcpWhere", v); redo(); })] : [];
+}
+// mcpRows: Image recognition's and Image generation's MCP servers, each with
+// its address (mcpWhere's pick); Settings › Models, under the image rows
+function mcpRows(s, box) {
+  // both as the gateway's MCP servers, for an agent with no Library (JonahFu on X)
+  const mcpRow = (id, path, name, sub) => {
+    const url = mcpAddress(s, path), r = el("div", "row pref"), who = el("div", "who"), val = el("div", "val");
+    who.append(el("div", "name", name), el("div", "sub", sub));
+    val.append(...mcpWhere(s, renderSettings), el("code", "", url), copyBtn(url, t("Address")));
+    r.append(who, val);
+    r.id = id;
+    box.append(r);
+  };
+  mcpRow("visionMcpRow", "/mcp/magpie/vision", t("Image recognition MCP server"), t("Agents can add image recognition as an MCP server (Streamable HTTP) with one analyze_image tool, which reads an image with the Image recognition model from a file path, a URL or a data URL. From another computer, send a gateway key as Authorization: Bearer <key> and the image as a URL or data URL."));
+  mcpRow("imageMcpRow", "/mcp/magpie/image", t("Image generation MCP server"), t("Agents can add image generation as an MCP server (Streamable HTTP) with generate_image, generate_video and generation_result tools, which draw with the Image generation model. An image comes back in the answer and at a URL kept for an hour, a video at a URL; nothing is saved in the agent's project. From another computer, send a gateway key as Authorization: Bearer <key>."));
+}
 // the line was drawn from boot.js before this script came
 if (sideGwAt) renderSideGw();
 function renderLAN(s) {
@@ -601,6 +654,18 @@ function renderLAN(s) {
     if (ns.rekeyed) status(ns.rekeyed, "err");
   })
     .catch((e) => { status(t(e.message), "err"); renderSettings(); });
+  // MAGPIE_ADDR on the network (Docker's image, a service that carried
+  // it) listens there whatever the switch says: the row says it is on, and
+  // what turns it off (rael_tao on X: Off, and still [::] after a restart)
+  if (s.onNetwork && !s.lan) {
+    const port = (s.addrEnv || "").split(":").pop() || String(s.port || 3425);
+    const on = segs([["off", t("Off")], ["on", t("On")]], "on", () => {});
+    for (const b of on.querySelectorAll("button")) b.disabled = true;
+    row(t("Share on local network"), s.inContainer
+      ? t("MAGPIE_ADDR={addr} listens on every address in this container: publish the port as -p 127.0.0.1:{port}:{port} to keep the gateway on this computer", { addr: s.addrEnv, port })
+      : t("MAGPIE_ADDR={addr} has the gateway listen on the network whatever is set here: set it to 127.0.0.1:{port}, or unset it, and restart magpie to keep the gateway on this computer", { addr: s.addrEnv, port }), "", on);
+    return;
+  }
   row(t("Share on local network"), t("Agents on other computers on this network, or through a tunnel to this one such as Cloudflare Tunnel, can use magpie’s models with a gateway key from Gateway"), "",
     segs([["off", t("Off")], ["on", t("On")]], s.lan ? "on" : "off", (v) => set({ on: v === "on" })));
   if (!s.lan) return;
@@ -719,7 +784,11 @@ function renderWebPage(asked) {
   const head = $("#webPageHead"), box = $("#webPageList");
   if (!box) return;
   head.hidden = box.hidden = web;
-  if (web) return;
+  // in a browser on the page, its passkeys stand in its place (passkeys.js)
+  if (web) {
+    if (!asked) window.renderPasskeys ? renderPasskeys() : import(new URL("passkeys.js", document.baseURI).href).then(() => renderPasskeys(), () => {});
+    return;
+  }
   if (!asked) api("web-page").then((r) => { webPageState = r; renderWebPage(true); }).catch(() => {});
   const s = webPageState;
   if (!s) return;
@@ -742,7 +811,8 @@ function renderWebPage(asked) {
     t("The app serves this window’s page with a key in its link, as magpie web does, while it runs. For a tunnel such as Cloudflare Tunnel, point it at http://127.0.0.1:{port}", { port: s.port }),
     segs([["", t("Off")], ["local", t("This computer")], ["lan", t("Local network")]], s.mode || "", (mode) => set({ mode }))).classList.add("web-page-mode");
   if (s.mode) {
-    const why = s.error ? el("div", "sub err", s.error.startsWith("port ") ? t("Port {p} is taken by another program, magpie web perhaps: magpie tries again every few seconds", { p: s.port }) : t(s.error))
+    const why = s.error ? el("div", "sub err", /^port \d+ is reserved by Windows/.test(s.error) ? portSays(s.error)
+      : s.error.startsWith("port ") ? t("Port {p} is taken by another program, magpie web perhaps: magpie tries again every few seconds", { p: s.port }) : t(s.error))
       : el("div", "sub say", s.serving ? t("Served; anyone with this link can change every setting") : t("Starting…"));
     const links = [s.link, ...(s.mode === "lan" ? s.network || [] : [])].filter(Boolean);
     const box2 = el("div", "web-page-links");
@@ -790,6 +860,8 @@ function remoteSays(m) {
   if (/turned the key away/.test(m)) return t("That magpie turned the key away: use the key in the link it printed");
   if (/doesn't let this computer in/.test(m)) return t("That magpie doesn’t let this computer in: add this computer’s address to its allowed addresses");
   if ((x = /^(\S+) is a name on the internet/.exec(m))) return t("{host} is a name on the internet: open it over https://, or the key crosses the network unencrypted", { host: x[1] });
+  if ((x = /^(\S+) isn't reached through Tailscale/.exec(m))) return t("{host} isn’t reached through Tailscale from this computer: turn Tailscale on, or open it over https://", { host: x[1] });
+  if ((x = /^(\S+) is a Tailscale address, which a Mac opens over https:\/\/ only/.exec(m))) return t("{host} is a Tailscale address, which a Mac opens over https:// only: type the machine’s .ts.net name, or open it over https://", { host: x[1] });
   if ((x = /^(\S+)'s certificate isn't trusted/.exec(m))) return t("{host}’s certificate isn’t trusted by this computer", { host: x[1] });
   if ((x = /^(\S+) doesn't answer/.exec(m))) return t("{host} doesn’t answer", { host: x[1] });
   if ((x = /^(\S+) answered .*not as a magpie page/.exec(m))) return t("{host} doesn’t answer as a magpie page: check the address and port (magpie web’s is 3430)", { host: x[1] });
@@ -826,7 +898,11 @@ function renderRemote(asked) {
   open.onclick = () => {
     open.disabled = true;
     api("remote", { url: addr.value, key: key.value })
-      .then((r) => { remoteState = r; remoteDraft = { url: null, key: "" }; renderRemote(true); })
+      .then((r) => {
+        remoteState = r; remoteDraft = { url: null, key: "" }; renderRemote(true);
+        // plain http over Tailscale (@baysonfox on X): its WireGuard encrypts the way
+        if (r.tailnet) status(t("Over Tailscale, which encrypts the connection"), "ok");
+      })
       .catch((e) => { open.disabled = false; status(remoteSays(e.message), "err"); });
   };
   for (const f of [addr, key]) f.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") open.onclick(); };

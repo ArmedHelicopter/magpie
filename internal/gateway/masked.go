@@ -39,6 +39,9 @@ type maskHits struct {
 	n    int
 	hits []gwmw.Hit
 	took time.Duration // how long masking took
+	// unread is how many of its texts the local model hadn't read when
+	// its wait ran out, masked by the rules alone (masking.WithUnread)
+	unread int
 	// key is where noteMasked puts the record's key, for the answer's
 	// writer to tell it what it put back once it is done (redactedHits)
 	key *int64
@@ -48,6 +51,7 @@ func (h *maskHits) add(o maskHits) {
 	h.n += o.n
 	h.hits = append(h.hits, o.hits...)
 	h.took += o.took
+	h.unread += o.unread
 }
 
 // sentOf is a masked body as noteMasked takes it: copied only for a
@@ -110,6 +114,22 @@ func noteMaskedUntil(r *http.Request, what string, h maskHits, sent string, rout
 		m.By[v.By]++
 	}
 	return m, done
+}
+
+// noteChecked counts r's turn (a chat turn, or a native API call) for
+// the Masking page while masking is on for it (maskrec.Checked): looked
+// over, and whether it changed something (h, which noteMasked records),
+// or sent as written (whole) to a model the user set to go unmasked. A turn with nothing to mask has no
+// record, and without the count an agent's page read the same as one
+// never masked (eiyuuzaki2333 on X).
+func noteChecked(r *http.Request, whole bool, h maskHits) {
+	if !redactionWantedFor(r.Context()) {
+		return
+	}
+	maskrec.Checked(callerOf(r).agent, !whole, h.n > 0 || len(h.hits) > 0)
+	if !whole && h.unread > 0 {
+		maskrec.RulesAlone(callerOf(r).agent)
+	}
 }
 
 // noteBlocked records a request held back for a value the user set to

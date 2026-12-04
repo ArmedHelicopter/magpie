@@ -38,6 +38,7 @@ import (
 	"github.com/yetone/magpie/internal/rosetta"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/source"
+	"github.com/yetone/magpie/internal/winarm"
 )
 
 // Site is magpie's home; its /api/latest is the update feed.
@@ -49,7 +50,7 @@ func Feed() string {
 	if f := os.Getenv("MAGPIE_UPDATE_FEED"); f != "" {
 		return f
 	}
-	return Site + "/api/latest"
+	return siteFeed
 }
 
 // Release is one published version.
@@ -58,6 +59,8 @@ type Release struct {
 	Notes   string           `json:"notes"`   // markdown
 	URL     string           `json:"url"`     // the release page
 	Assets  map[string]Asset `json:"assets"`  // by file name
+	// Signed is what vouches for Assets' hashes (signed.go).
+	Signed *Signed `json:"signed,omitempty"`
 }
 
 // Asset is one downloadable file of a release.
@@ -72,6 +75,9 @@ type Asset struct {
 	// site's copy on R2): where a download goes on when URL fails, and
 	// what a mirror the user gave is put in front of.
 	GitHub string `json:"github,omitempty"`
+	// attest is set by Release.verify for a file of a release that carries
+	// GitHub build attestations (attest.go): download checks it.
+	attest bool
 }
 
 // client asks the feed and downloads a release through the proxy the rest
@@ -109,7 +115,7 @@ func proxied() http.RoundTripper {
 type updateProxy struct{ http.RoundTripper }
 
 func (u updateProxy) RoundTrip(req *http.Request) (*http.Response, error) {
-	if c := strings.TrimSpace(settings.Load().UpdateProxy); c != "" && netproxy.Choice(req.Context()) == "" {
+	if c := strings.TrimSpace(settings.Shared().UpdateProxy); c != "" && netproxy.Choice(req.Context()) == "" {
 		req = req.WithContext(netproxy.With(req.Context(), c))
 	}
 	return u.RoundTripper.RoundTrip(req)
@@ -129,16 +135,60 @@ func Latest(ctx context.Context) (*Release, error) { return LatestIn(ctx, "") }
 // InLang): the app's language, which What's new follows. On Settings'
 // Stable channel it is Stable's release (see Stable).
 func LatestIn(ctx context.Context, lang string) (*Release, error) {
-	return latestAt(ctx, withChannel(withLang(Feed(), lang)), lang)
+	return latestAt(ctx, withChannel(withLang(Feed(), lang)), lang, Channel())
 }
 
 // LatestEvery is LatestIn on every version, whatever Settings' channel:
 // what Stable's "up to date" leaves out, the newest release out.
 func LatestEvery(ctx context.Context, lang string) (*Release, error) {
-	return latestAt(ctx, withLang(Feed(), lang), lang)
+	return latestAt(ctx, withLang(Feed(), lang), lang, "")
 }
 
-func latestAt(ctx context.Context, feed, lang string) (*Release, error) {
+// LatestStable is the Stable channel's release, whatever Settings'
+// channel: what a fresh install compares itself with, to stay on Stable
+// when it is Stable's version (the site's Stable download). The site picks
+// it; GitHub keeps a copy of the pick (fallback.go), which GitHub only
+// reads and a failed feed goes on to.
+func LatestStable(ctx context.Context) (*Release, error) {
+	u, err := url.Parse(Feed())
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("channel", settings.UpdateStable)
+	u.RawQuery = q.Encode()
+	return latestAt(ctx, u.String(), "", settings.UpdateStable)
+}
+
+// latestAt is channel's release ("" every version) from feed, which asks
+// for it, or from GitHub as Settings' update source says (fallback.go).
+func latestAt(ctx context.Context, feed, lang, channel string) (*Release, error) {
+	if githubOnly() {
+		return githubLatest(ctx, lang, channel)
+	}
+	if !fallsBack(ctx) {
+		return latestFrom(ctx, feed, lang)
+	}
+	// the site may be unreachable where github.com is (a company's allow
+	// list): after a failed feed, GitHub's own release is read and held
+	// to the same signature (fallback.go)
+	fctx, cancel := context.WithTimeout(ctx, feedWait)
+	defer cancel()
+	rel, err := latestFrom(fctx, feed, lang)
+	if err == nil {
+		return rel, nil
+	}
+	if ctx.Err() != nil {
+		return nil, err
+	}
+	rel, gerr := githubLatest(ctx, lang, channel)
+	if gerr != nil {
+		return nil, fmt.Errorf("%w (and GitHub: %v)", err, gerr)
+	}
+	return rel, nil
+}
+
+func latestFrom(ctx context.Context, feed, lang string) (*Release, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", feed, nil)
 	if err != nil {
 		return nil, err
@@ -158,7 +208,11 @@ func latestAt(ctx context.Context, feed, lang string) (*Release, error) {
 	if parse(r.Version) == nil {
 		return nil, fmt.Errorf("update feed: no version")
 	}
+	if err := r.verify(); err != nil {
+		return nil, fmt.Errorf("update feed: %w", err)
+	}
 	r.Notes = InLang(r.Notes, lang)
+	r.githubAddresses()
 	return &r, nil
 }
 
@@ -254,11 +308,13 @@ func parse(v string) *semver {
 // one.
 var GUI bool
 
-// goos and goarch are the system this magpie was built for, and
-// translated says it runs under Rosetta; tests set them.
+// goos and goarch are the system this magpie was built for, translated
+// says it runs under Rosetta, and emulated under Windows on Arm's x64
+// emulation; tests set them.
 var (
 	goos, goarch = runtime.GOOS, runtime.GOARCH
 	translated   = rosetta.Translated
+	emulated     = winarm.Emulated
 )
 
 // arch is the architecture an update installs: this build's, but Apple
@@ -268,8 +324,14 @@ var (
 // fetched the Intel build again. Installing Apple silicon's is the same
 // swap: the zip's magpie.app is renamed over the bundle, signed by the
 // same team (sameSigner), and the bare binary is renamed over itself.
+//
+// The same on Windows: an x64 magpie on an Arm64 computer, emulated,
+// updates to the arm64 exe (@EV_John_Liu on X, "magpie是转译的"). The swap
+// is the x64 one: canStart starts the download, which runs natively there,
+// the running exe is moved aside and the arm64 one renamed in under its
+// name, and magpie.com is written again from the new app's own launcher.
 func arch() string {
-	if goos == "darwin" && goarch == "amd64" && translated() {
+	if goarch == "amd64" && (goos == "darwin" && translated() || goos == "windows" && emulated()) {
 		return "arm64"
 	}
 	return goarch
@@ -313,13 +375,24 @@ func Homebrew(exe string) bool {
 	return strings.Contains(filepath.ToSlash(exe), "/Cellar/magpie/")
 }
 
-// Executable is the running binary, symlinks resolved.
+// Executable is the running binary, symlinks resolved. When they can't be
+// (Go's EvalSymlinks fails on the current junction Scoop runs an app from,
+// "The system cannot find the path specified"), it is the path the binary
+// was started from, which still names it.
 func Executable() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(exe)
+	return resolved(exe), nil
+}
+
+// resolved is path with its symlinks resolved, or path when that fails.
+func resolved(path string) string {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		return p
+	}
+	return path
 }
 
 // Writable reports whether magpie may replace what lives in dir.
@@ -400,14 +473,11 @@ func team(ctx context.Context, app string) string {
 	return ""
 }
 
-// stagedName is what the new app is unpacked as in stageDir, and asideName
-// what the installed one is moved to while they are swapped. Neither ends
-// in .app, so LaunchServices never registers either as a second magpie
-// (#3965); the renames don't need the name, and stay on one volume.
-const (
-	stagedName = "payload"
-	asideName  = "old"
-)
+// stagedName is what the new app is unpacked as in stageDir. Neither it
+// nor where Install moves the installed one (retiredPath) ends in .app, so
+// LaunchServices never registers either as a second magpie (#3965); the
+// renames don't need the name, and stay on one volume.
+const stagedName = "payload"
 
 // stageDir is where an update is unpacked: beside what it replaces, so
 // installing it is a rename on one volume, or, where magpie may not write,
@@ -422,17 +492,25 @@ func stageDir(dir string) string {
 }
 
 // Install swaps the staged app in for bundle. The running copy keeps going
-// until it quits; the next launch is the new one. Where the folder is not
+// until it quits; the next launch is the new one. The copy it runs from is
+// moved aside, never deleted (retiredPath): on macOS 13 a process whose
+// program is gone can't start another, so the open of the new version and
+// the shell that relaunches it were ended before their first line, and
+// magpie quit and never came back (#2362, #4983). Where the folder is not
 // magpie's to change the error is a permission one (NeedsAdmin), and
 // InstallAsAdmin can do it instead.
 func Install(staged, bundle string) error {
-	old := filepath.Join(filepath.Dir(staged), asideName)
-	os.RemoveAll(old)
+	old := retiredPath(bundle)
+	if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
+		return err
+	}
 	if err := os.Rename(bundle, old); err != nil {
+		os.Remove(filepath.Dir(old)) // only when empty
 		return err
 	}
 	if err := os.Rename(staged, bundle); err != nil {
 		os.Rename(old, bundle) // put it back
+		os.Remove(filepath.Dir(old))
 		return err
 	}
 	os.RemoveAll(filepath.Dir(staged)) // .magpie-update
@@ -440,10 +518,21 @@ func Install(staged, bundle string) error {
 }
 
 // InstallAsAdmin is Install with the administrator's password, asked for
-// by the system.
+// by the system. The running copy is moved aside on its own volume, as
+// Install does: a move to the cache, on another volume, is a copy and a
+// delete. The old copies nothing runs from any more go in the same
+// script, since magpie can't remove what the administrator moved.
 func InstallAsAdmin(staged, bundle string) error {
-	old := filepath.Join(filepath.Dir(staged), asideName)
-	err := asAdmin(swapScript(staged, bundle, old))
+	old := retiredPath(bundle)
+	script := swapScript(staged, bundle, old)
+	if stale := unusedRetired(bundle); len(stale) > 0 {
+		script = "{ " + script + "; } || exit 1; rm -rf"
+		for _, p := range stale {
+			script += " " + shellQuote(p)
+		}
+		script += " 2>/dev/null; exit 0"
+	}
+	err := asAdmin(script)
 	if err == nil {
 		os.RemoveAll(filepath.Dir(staged))
 	}
@@ -564,11 +653,47 @@ func retried(command string, waits []string) string {
 // 13 at least, the job LaunchServices runs an app in when it is opened from
 // the Dock or Finder, which magpie can't set that key on (#2362).
 func runAfterExit(pid int, command string) error {
-	script := fmt.Sprintf(`while kill -0 %d 2>/dev/null; do sleep 0.2; done; %s`, pid, command)
-	cmd := proc.Command("/bin/sh", "-c", script)
+	return startShell(fmt.Sprintf(`while kill -0 %d 2>/dev/null; do sleep 0.2; done; %s`, pid, command))
+}
+
+// shellPath is the shell startShell runs; tests stand in for it.
+var shellPath = "/bin/sh"
+
+// shellReady is how long startShell waits for its shell to say it runs.
+var shellReady = 10 * time.Second
+
+// startShell starts the shell running script in a session of its own, and
+// returns once the shell has run its first command. A started process is
+// not one that runs: on macOS 13 a magpie whose app was deleted had every
+// process it started ended before its first instruction, and Start, which
+// sees only that exec didn't fail, said nil. The handover waited 60s for a
+// new version no one had opened, the relaunch shell never wrote a line to
+// relaunch.log, and magpie quit with nothing to bring it back (#4983).
+// Now that is an error, and the caller runs on and says so.
+func startShell(script string) error {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	cmd := proc.Command(shellPath, "-c", "printf . >&3; exec 3>&-; "+script)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
+	cmd.ExtraFiles = []*os.File{w} // its fd 3, to say it runs on
 	detach(cmd)
-	return proc.StartReaped(cmd)
+	err = proc.StartReaped(cmd)
+	w.Close() // the shell's is the only end left: its end is EOF here
+	if err != nil {
+		return err
+	}
+	r.SetReadDeadline(time.Now().Add(shellReady))
+	var b [1]byte
+	if n, err := r.Read(b[:]); n == 1 {
+		return nil
+	} else if err == nil || err == io.EOF {
+		err = errors.New("it was ended before it ran")
+	}
+	cmd.Process.Kill()
+	return fmt.Errorf("the shell that opens the new version didn't run: %w", err)
 }
 
 // relaunchOpen is the open command Relaunch runs for bundle. -n asks
@@ -1105,7 +1230,7 @@ func RelaunchArgs(window bool, view string) []string {
 }
 
 // AwaitPredecessor blocks, for a while at most, until the magpie that
-// relaunched this one has exited.
+// relaunched this one has exited; on Windows its WebView2 too (awaitGone).
 func AwaitPredecessor() {
 	reportStarted() // first: the one that started this waits for it
 	pid, err := strconv.Atoi(os.Getenv("MAGPIE_REPLACES"))
@@ -1113,9 +1238,7 @@ func AwaitPredecessor() {
 	if err != nil || pid <= 0 {
 		return
 	}
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline) && alive(pid); {
-		time.Sleep(100 * time.Millisecond)
-	}
+	awaitGone(pid)
 }
 
 type progressKey struct{}
@@ -1176,6 +1299,10 @@ func download(ctx context.Context, a Asset, path string) error {
 	if a.SHA256 == "" {
 		return errors.New("the release lists no checksum for " + filepath.Base(path))
 	}
+	// the attestation of the signed checksum, before the bytes are fetched
+	if err := attestedFile(ctx, a, filepath.Base(path)); err != nil {
+		return err
+	}
 	// a file left by an earlier run is no part of this one; one that can't
 	// go is said so here, not asked to go on from its end (416)
 	if err := clearFile(path); err != nil {
@@ -1191,6 +1318,16 @@ func download(ctx context.Context, a Asset, path string) error {
 	on, viaAPI := a, false
 	toGitHub := a.GitHub != "" && a.GitHub != a.URL
 	toAPI := mirrorOf(ctx) == ""
+	// Settings' update source (source.go): GitHub only starts at github.com
+	// and goes on to its API route; the site only goes to no other
+	switch Source() {
+	case settings.UpdateSourceGitHub:
+		if toGitHub {
+			on.URL, toGitHub = a.GitHub, false
+		}
+	case settings.UpdateSourceSite:
+		toGitHub, toAPI = false, false
+	}
 	var before []string // each route left, and how it failed
 	for try := 0; try <= len(retryWaits); try++ {
 		if try > 0 {
@@ -1519,10 +1656,7 @@ func Alive(pid int) bool { return alive(pid) }
 // window, its window; else its menu bar icon only, as Relaunch, in the
 // background as Relaunch's when quiet or with no window.
 func OpenBeside(bundle string, window, quiet bool) error {
-	cmd := proc.Command("/bin/sh", "-c", retried(openBeside(bundle, window, quiet), openWaits))
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
-	detach(cmd)
-	return proc.StartReaped(cmd)
+	return startShell(retried(openBeside(bundle, window, quiet), openWaits))
 }
 
 // openBeside is the open command OpenBeside runs for bundle.
@@ -1537,4 +1671,17 @@ func openBeside(bundle string, window, quiet bool) string {
 func StartBeside(exe string, window bool, view string) error {
 	_, _, err := launch(exe, RelaunchArgs(window, view), os.Environ())
 	return err
+}
+
+// githubAddresses gives each file the feed names on the site its
+// github.com address, where download goes on when the site's can't be
+// reached; the hash it is checked against is the same.
+func (rel *Release) githubAddresses() {
+	for name, a := range rel.Assets {
+		if a.GitHub != "" || rel.Version == "" || !strings.HasPrefix(a.URL, Site+"/") {
+			continue
+		}
+		a.GitHub = fmt.Sprintf("%s/%s/releases/download/v%s/%s", githubWeb, releaseRepo, rel.Version, url.PathEscape(name))
+		rel.Assets[name] = a
+	}
 }

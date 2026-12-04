@@ -1,11 +1,13 @@
 package gateway
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/usage"
 	"github.com/yetone/magpie/internal/usageapi"
 )
 
@@ -79,10 +81,67 @@ func (s *Server) usageRequests(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	f := usageapi.FilterOf(q)
 	who := access.Caller(r.Context())
-	if !heldKey(who) {
-		writeJSON(w, 200, withoutClientIPs(usageapi.LedgerPage(usageapi.PeriodOf(q.Get("period")), f, offset, limit)))
+	if _, ok := q["cursor"]; ok {
+		s.usageFeed(w, r, q.Get("cursor"), f, limit, who)
 		return
 	}
-	f.CallerKey = who.KeyID
-	writeJSON(w, 200, withoutClientIPs(usageapi.OwnPage(usageapi.LedgerPage(usageapi.PeriodOf(q.Get("period")), f, offset, limit), who.KeyID)))
+	held := heldKey(who)
+	if held {
+		f.CallerKey = who.KeyID
+	}
+	page, err := usageapi.LedgerPageContext(r.Context(), usageapi.PeriodOf(q.Get("period")), f, offset, limit)
+	if usageBusy(w, err) {
+		return
+	}
+	if held {
+		page = usageapi.OwnPage(page, who.KeyID)
+	}
+	writeJSON(w, 200, withoutClientIPs(page))
+}
+
+// usageBusy answers a usage read that wasn't worked out, and says whether
+// it was one: a reader gone is answered nothing, and one past those
+// waiting their turn (usage.ErrQueryBusy) is told to ask again.
+func usageBusy(w http.ResponseWriter, err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, usage.ErrQueryBusy) {
+		w.Header().Set("Retry-After", "1")
+		writeError(w, provider.Chat, http.StatusServiceUnavailable, err.Error())
+	}
+	return true // the reader is gone: nothing is read by anyone
+}
+
+// usageFeed answers ?cursor=: the requests as changes after a cursor (#6060,
+// rdsaltbo on X), "start" to read them all, "now" for the cursor of this
+// moment. A held key is told its own calls and the ids of its own that went.
+func (s *Server) usageFeed(w http.ResponseWriter, r *http.Request, cursor string, f usage.Filter, limit int, who access.Identity) {
+	key := ""
+	if heldKey(who) {
+		key = who.KeyID
+		f.CallerKey = key
+	}
+	out, err := usageapi.FeedContext(r.Context(), cursor, f, limit, key)
+	if err != nil && (errors.Is(err, usage.ErrQueryBusy) || r.Context().Err() != nil) {
+		usageBusy(w, err)
+		return
+	}
+	if err != nil {
+		var fe *usage.FeedError
+		if errors.As(err, &fe) {
+			status := http.StatusBadRequest
+			if fe.Code != "cursor_invalid" && fe.Code != "cursor_filter_changed" {
+				status = http.StatusGone // expired, or of another feed: read again
+			}
+			writeJSON(w, status, map[string]any{"error": map[string]any{"message": fe.Message, "type": "invalid_request_error", "code": fe.Code}})
+			return
+		}
+		writeError(w, provider.Chat, http.StatusInternalServerError, "magpie's usage feed could not be kept: "+err.Error())
+		return
+	}
+	for i := range out.Rows {
+		out.Rows[i].ClientIP = ""
+	}
+	writeJSON(w, 200, out)
 }
