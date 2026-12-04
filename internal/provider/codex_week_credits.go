@@ -1,17 +1,9 @@
 package provider
 
-// A Codex account's week used up while its credits go down: a reset it
-// spends by itself when the week runs out is spent then, from the reading
-// that shows them going (shangyuan0818 on X). The gateway spends one
-// before a request it relays goes on the account's credits, and on a 429
-// (resetBeforeCredits, autoReset), but a request that never passes it —
-// the Codex app or CLI signed in without magpie, another CODEX_HOME, a
-// cloud task, another computer — spends the credits all the same, and no
-// reset was spent while the readings showed the week at 100% and the
-// credits falling for over an hour. Credits cost money and a reset is
-// free, so a fall between two readings in the same used-up week is the
-// sign: AutoUseCodexReset reads the week again and spends one, one a
-// week at most, within the days range, as it does for a request.
+// A fresh reading can see a used-up Codex week even when its requests
+// never pass magpie's gateway: Codex signed in directly, a cloud task or
+// another computer. Like the gateway, it leaves the decision to
+// AutoUseCodexReset. Falling credits still tell why a spend was prompted.
 
 import (
 	"context"
@@ -21,8 +13,10 @@ import (
 	"time"
 )
 
-// weekCreditsTimeout bounds the reading and the spend a fall starts.
+// weekCreditsTimeout bounds the check and spend a reading prompts.
 var weekCreditsTimeout = 30 * time.Second
+
+type weekReadResetKey struct{}
 
 var weekCredits = struct {
 	sync.Mutex
@@ -35,11 +29,10 @@ type weekCreditsSeen struct {
 	spending bool      // a spend it started still runs
 }
 
-// noteWeekCredits keeps what a reading of the Codex account user said of
-// its week and credits at now, and spends a reset (AutoUseCodexReset)
-// when the credits left went down since the last reading in the same
-// used-up week. left is nil when the reading didn't say them, or they are
-// unlimited; nothing is spent then, nor without a reset held.
+// noteWeekCredits is called where fresh reads land, before a cached or
+// kept reading can be substituted. A used-up week with a reset held
+// prompts a check even if credits are absent or have not fallen. The
+// check's own usage read is below these call sites.
 func noteWeekCredits(user string, windows []QuotaWindow, resets *ResetCredits, left *float64, now time.Time) {
 	key := strings.ToLower(strings.TrimSpace(user))
 	if key == "" {
@@ -53,31 +46,35 @@ func noteWeekCredits(user string, windows []QuotaWindow, resets *ResetCredits, l
 	weekCredits.Lock()
 	defer weekCredits.Unlock()
 	was, seen := weekCredits.m[key]
-	if week == nil || !onCredits || left == nil || resets == nil || resets.Count <= 0 || !AutoResetsWeek("codex", user) {
+	if week == nil || resets == nil || resets.Count <= 0 || !AutoResetsWeek("codex", user) || leftAlone("codex") {
 		if seen && !was.spending {
 			delete(weekCredits.m, key)
 		}
 		return
 	}
-	next := weekCreditsSeen{week: *week, left: *left, spending: was.spending}
-	fell := seen && sameWeek(was.week, *week) && *left < was.left
-	if !fell || was.spending {
-		weekCredits.m[key] = next
+	next := weekCreditsSeen{spending: true}
+	reason := "its week is used up"
+	if onCredits && left != nil {
+		next.week, next.left = *week, *left
+		if seen && sameWeek(was.week, *week) && *left < was.left {
+			reason = "its credits going while its week is used up"
+		}
+	}
+	weekCredits.m[key] = next
+	if was.spending {
 		return
 	}
-	next.spending = true
-	weekCredits.m[key] = next
 	goRead(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), weekCreditsTimeout)
 		defer cancel()
-		out, err := AutoUseCodexReset(ctx, user)
+		out, err := AutoUseCodexReset(context.WithValue(ctx, weekReadResetKey{}, true), user)
 		switch {
 		case err != nil:
-			log.Printf("codex reset for %s not used, its credits going while its week is used up: %v", user, err)
+			log.Printf("codex reset for %s not used, %s: %v", user, reason, err)
 		case out.Code == "reset":
-			log.Printf("codex reset used for %s, its credits going while its week is used up: %s", user, out.Text())
+			log.Printf("codex reset used for %s, %s: %s", user, reason, out.Text())
 		case out.Code != "":
-			log.Printf("codex reset for %s not used, its credits going while its week is used up: %s", user, out.Text())
+			log.Printf("codex reset for %s not used, %s: %s", user, reason, out.Text())
 		}
 		weekCredits.Lock()
 		if s, ok := weekCredits.m[key]; ok {

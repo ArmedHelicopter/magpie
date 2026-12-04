@@ -50,9 +50,9 @@ func fakeWeekOnCredits(t *testing.T, balance *atomic.Value) *atomic.Int32 {
 // shangyuan0818 on X: the week used up over an hour before, the account
 // went on on its credits and spent many, and no reset was used, the
 // requests never passing magpie's gateway where one would have been. Two
-// readings in that week, the credits fewer in the second, spend the reset
-// set to be used when the week runs out, with no request at all; a
-// balance that holds, or an account not set to, spends none.
+// readings in that week, the credits fewer in the second, still spend
+// one reset with no routed request. The first reading now suffices,
+// even if the balance holds or grows. An account not set to spends none.
 func TestWeekUsedUpCreditsGoingSpendsReset(t *testing.T) {
 	for name, c := range map[string]struct {
 		when     string // the case turned on, "" none
@@ -61,9 +61,9 @@ func TestWeekUsedUpCreditsGoingSpendsReset(t *testing.T) {
 	}{
 		"credits going":                   {ResetCaseWeek, []string{"28263.2358130000", "28250.1000000000"}, 1},
 		"credits going, both cases on":    {"both", []string{"28263.2358130000", "28263.2"}, 1},
-		"credits holding":                 {ResetCaseWeek, []string{"28263.2358130000", "28263.2358130000"}, 0},
-		"credits bought":                  {ResetCaseWeek, []string{"100", "28263.2358130000"}, 0},
-		"one reading":                     {ResetCaseWeek, []string{"28263.2358130000"}, 0},
+		"credits holding":                 {ResetCaseWeek, []string{"28263.2358130000", "28263.2358130000"}, 1},
+		"credits bought":                  {ResetCaseWeek, []string{"100", "28263.2358130000"}, 1},
+		"one reading":                     {ResetCaseWeek, []string{"28263.2358130000"}, 1},
 		"kept to the one about to expire": {ResetCaseExpiring, []string{"28263.2358130000", "28250"}, 0},
 		"not set to":                      {"", []string{"28263.2358130000", "28250"}, 0},
 	} {

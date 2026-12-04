@@ -208,6 +208,30 @@ type autoResets struct {
 	spent map[string]autoResetSpent
 	// next: by account, when to look again after a look that spent none
 	next map[string]time.Time
+	// The expiring pass and fresh usage reads run independently. Keep a
+	// successful background spend for one expiring-pass interval so a
+	// still-used-up reading cannot have the other path spend again.
+	recentDir string
+	recent    map[string]recentAutoReset
+}
+
+type recentAutoReset struct {
+	at  time.Time
+	why string
+}
+
+// recentSpends is scoped to the settings directory like the weekly
+// ledger. The caller holds a.Lock through the check and the spend.
+func (a *autoResets) recentSpends() map[string]recentAutoReset {
+	if dir := settings.Dir(); a.recentDir != dir || a.recent == nil {
+		a.recentDir = dir
+		a.recent = map[string]recentAutoReset{}
+	}
+	return a.recent
+}
+
+func (s recentAutoReset) withinTick(why string, now time.Time) bool {
+	return s.why == why && now.Sub(s.at) < resetExpiryClose
 }
 
 type autoResetSpent struct {
@@ -240,7 +264,8 @@ func AutoUseCodexReset(ctx context.Context, user string) (ResetOutcome, error) {
 	}
 	var who string
 	var week *time.Time
-	return autoReset.use(user, func(now time.Time) (*time.Time, bool, error) {
+	fromRead, _ := ctx.Value(weekReadResetKey{}).(bool)
+	return autoReset.use(user, fromRead, func(now time.Time) (*time.Time, bool, error) {
 		var windows []QuotaWindow
 		var resets *ResetCredits
 		var err error
@@ -269,13 +294,16 @@ func (r *ResetCredits) anyInDays(now time.Time) bool {
 // use spends one of user's resets by itself if look finds its week used
 // up (and when that week ends) and a reset held, and none was spent by
 // itself in that week yet; spend spends it.
-func (a *autoResets) use(user string, look func(now time.Time) (week *time.Time, held bool, err error), spend func() (ResetOutcome, error)) (ResetOutcome, error) {
+func (a *autoResets) use(user string, fromRead bool, look func(now time.Time) (week *time.Time, held bool, err error), spend func() (ResetOutcome, error)) (ResetOutcome, error) {
 	key := strings.ToLower(user)
 	asked := time.Now()
 	a.Lock() // one look at a time: those waiting take what it did
 	defer a.Unlock()
 	a.load()
 	now := time.Now()
+	if fromRead && a.recentSpends()[key].withinTick(ResetUsedExpiring, now) {
+		return ResetOutcome{}, nil
+	}
 	if s, ok := a.spent[autoResetAny]; ok && now.Before(s.Until) {
 		return ResetOutcome{}, nil
 	}
@@ -305,7 +333,11 @@ func (a *autoResets) use(user string, look func(now time.Time) (week *time.Time,
 		a.next[key] = now.Add(autoResetWait[true])
 		return out, err
 	}
-	a.spent[key] = autoResetSpent{Until: *week, At: time.Now(), Out: out}
+	at := time.Now()
+	if fromRead {
+		a.recentSpends()[key] = recentAutoReset{at: at, why: ResetUsedWeek}
+	}
+	a.spent[key] = autoResetSpent{Until: *week, At: at, Out: out}
 	a.save()
 	return out, nil
 }

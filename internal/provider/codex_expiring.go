@@ -303,6 +303,10 @@ func SpendExpiringCodexResets(ctx context.Context) {
 			// one spend at a time, with the week's used-up one too
 			autoReset.Lock()
 			defer autoReset.Unlock()
+			key := strings.ToLower(user)
+			if autoReset.recentSpends()[key].withinTick(ResetUsedWeek, time.Now()) {
+				return ResetOutcome{}, nil
+			}
 			// read again under the lock: the week's used-up one may have
 			// been spent since the look, and a held-up account freed by it
 			// isn't one to spend another on
@@ -314,7 +318,11 @@ func SpendExpiringCodexResets(ctx context.Context) {
 			// spend's own read of the cards is no place to pick another —
 			// the one the checks passed that has vanished there spends
 			// nothing, not the one that runs out later
-			return spendCodexReset(ctx, who, credit, ResetUsedExpiring)
+			out, err := spendCodexReset(ctx, who, credit, ResetUsedExpiring)
+			if err == nil && out.Code == "reset" {
+				autoReset.recentSpends()[key] = recentAutoReset{at: time.Now(), why: ResetUsedExpiring}
+			}
+			return out, err
 		})
 		switch {
 		case err != nil:
