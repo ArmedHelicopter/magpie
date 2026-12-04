@@ -141,7 +141,8 @@ func (w codexResetCreditsWire) first(now time.Time) (id string, at *time.Time) {
 }
 
 // firstWhere is first of the credits whose expiry (nil: never) ok takes,
-// of those not run out at now.
+// of those not run out at now. Credits with the same expiry are picked by
+// ID so a re-read picks the same one even if the vendor reorders the list.
 func (w codexResetCreditsWire) firstWhere(now time.Time, ok func(*time.Time) bool) (id string, at *time.Time) {
 	for _, c := range w.Credits {
 		if c.Status != "available" || c.ID == "" {
@@ -154,7 +155,7 @@ func (w codexResetCreditsWire) firstWhere(now time.Time, ok func(*time.Time) boo
 		if !ok(t) {
 			continue
 		}
-		if id == "" || t != nil && (at == nil || t.Before(*at)) {
+		if id == "" || t != nil && (at == nil || t.Before(*at) || t.Equal(*at) && c.ID < id) {
 			id, at = c.ID, t
 		}
 	}
