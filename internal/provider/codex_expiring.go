@@ -289,12 +289,15 @@ func SpendExpiringCodexResets(ctx context.Context) {
 			continue // kept to its week used up (#2078)
 		}
 		ctx := withResetDetailsWait(ctx, expiringResetDetailsWait)
-		var who string
+		var who, checkedCredit string
 		out, err := expiring.check(user, time.Now(), func() ([]QuotaWindow, *ResetCredits, error) {
 			var windows []QuotaWindow
 			var resets *ResetCredits
 			var err error
 			who, windows, resets, err = codexUserWindows(ctx, user)
+			if resets != nil {
+				checkedCredit = resets.soonestID
+			}
 			return windows, resets, err
 		}, func() (ResetOutcome, error) {
 			// one spend at a time, with the week's used-up one too
@@ -304,7 +307,7 @@ func SpendExpiringCodexResets(ctx context.Context) {
 			// been spent since the look, and a held-up account freed by it
 			// isn't one to spend another on
 			credit, ok := stillExpiring(ctx, who)
-			if !ok {
+			if !ok || credit == "" || credit != checkedCredit {
 				return ResetOutcome{}, nil
 			}
 			// the checks and the spend are of the same reset (#5555): the
@@ -322,12 +325,9 @@ func SpendExpiringCodexResets(ctx context.Context) {
 	}
 }
 
-// stillExpiring reads who's windows and resets again and says whether
-// check would still spend one now, and which: the reset that runs out
-// first, so the spend is of the very one the checks passed, never
-// another read afresh at the spend (#5555); "" when the cards' list
-// isn't the count, the spend then picking as before. A var so tests can
-// stand in for it.
+// stillExpiring reads who's windows and resets again under the lock and
+// says whether check would still spend one now, and which. A var so
+// tests can stand in for it.
 var stillExpiring = func(ctx context.Context, who string) (credit string, ok bool) {
 	_, windows, resets, err := codexUserWindows(ctx, who)
 	if err != nil {
@@ -337,8 +337,8 @@ var stillExpiring = func(ctx context.Context, who string) (credit string, ok boo
 }
 
 // spendExpiringNow: the soonest of resets is due to be spent by now
-// (expiringResetSpent) and windows have been used. credit is the id of
-// that soonest one, "" when the list read isn't the count (Each).
+// (expiringResetSpent) and windows have been used. credit is the id read
+// with that expiry.
 func spendExpiringNow(windows []QuotaWindow, resets *ResetCredits, now time.Time) (credit string, ok bool) {
 	if resets == nil || resets.Count <= 0 || resets.Until == nil || !windowsUsed(windows) {
 		return "", false
@@ -348,11 +348,7 @@ func spendExpiringNow(windows []QuotaWindow, resets *ResetCredits, now time.Time
 	if at.IsZero() || at.After(now) {
 		return "", false
 	}
-	// the soonest first (each sorts them so), from the same read as Until
-	if len(resets.Each) == resets.Count {
-		credit = resets.Each[0].ID
-	}
-	return credit, true
+	return resets.soonestID, true
 }
 
 // KeepResetsFromRunningOut spends the Codex resets about to run out unused

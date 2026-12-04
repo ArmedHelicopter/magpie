@@ -27,6 +27,9 @@ import (
 type ResetCredits struct {
 	Count int        `json:"count"`
 	Until *time.Time `json:"until,omitempty"`
+	// soonestID comes from the same read as Until, even when the list
+	// and count disagree and Each is left out.
+	soonestID string
 	// ByWindow: each reset is for one window, FiveHour of the five hours'
 	// and Weekly of the week's, and is spent on the vendor's own page (a
 	// GLM Coding team plan's, zcode_team.go), not from magpie
@@ -188,13 +191,6 @@ func (w codexResetCreditsWire) held(credit string) bool {
 	})
 }
 
-// soonest is when the first of the credits still to be used runs out, nil
-// when none of them does.
-func (w codexResetCreditsWire) soonest(now time.Time) *time.Time {
-	_, at := w.first(now)
-	return at
-}
-
 // each is every credit still to be used, as ResetCredits.Each lists them.
 func (w codexResetCreditsWire) each(now time.Time) []ResetCard {
 	var out []ResetCard
@@ -231,7 +227,7 @@ func codexResets(ctx context.Context, base, token, accountID string, count int) 
 		out.untilUnread = true
 	} else {
 		now := time.Now()
-		out.Until = w.soonest(now)
+		out.soonestID, out.Until = w.first(now)
 		// listed only when they are the ones counted: a list that says
 		// otherwise isn't put on the card as if it were
 		if each := w.each(now); len(each) == count {
@@ -355,7 +351,12 @@ func spendCodexResetFor(ctx context.Context, user, credit, why string, week *tim
 	if err := accountJSON(ctx, base+"/wham/rate-limit-reset-credits", tok, codexAccountHeaders(accountID), &w); err != nil {
 		return ResetOutcome{}, fmt.Errorf("couldn't read which reset runs out first, so none was used: %w", err)
 	}
-	if credit == "" {
+	if why == ResetUsedExpiring {
+		// The final read must still pick the live card the checks passed.
+		if first, _ := w.first(time.Now()); credit == "" || first != credit {
+			return ResetOutcome{}, nil
+		}
+	} else if credit == "" {
 		credit, _ = w.first(time.Now())
 		if credit == "" {
 			return ResetOutcome{Code: "no_credit"}, nil
