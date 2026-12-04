@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -277,13 +278,16 @@ func minTime(a, b time.Time) time.Time {
 
 // SpendExpiringCodexResets goes over the Codex accounts the user lets
 // spend their resets and spends one about to run out unused (see check).
-func SpendExpiringCodexResets(ctx context.Context) {
+// It says which accounts it spent one of: the week's own pass
+// (spendWeekCodexResets) leaves them alone in the same tick.
+func SpendExpiringCodexResets(ctx context.Context) []string {
 	if leftAlone("codex") {
-		return // switched off or removed: its allowance isn't read nor a reset spent (#2226)
+		return nil // switched off or removed: its allowance isn't read nor a reset spent (#2226)
 	}
+	var spent []string
 	for _, user := range settings.Load().CodexAutoReset {
 		if ctx.Err() != nil {
-			return
+			return spent
 		}
 		if _, expiring := CodexAutoResetWhen(user); !expiring {
 			continue // kept to its week used up (#2078)
@@ -319,7 +323,11 @@ func SpendExpiringCodexResets(ctx context.Context) {
 		case out.Code != "":
 			log.Printf("codex reset about to run out: %s used it: %s", user, out.Text())
 		}
+		if out.Code == "reset" {
+			spent = append(spent, user)
+		}
 	}
+	return spent
 }
 
 // stillExpiring reads who's windows and resets again and says whether
@@ -390,8 +398,11 @@ func codexAccountsSignedIn() []string {
 // then. Every guard is that path's: the week used up by a fresh reading, a
 // reset held within the days set, none spent by itself in this week yet,
 // the account not kept to the one about to run out, and the week not
-// waited for (waitsForWeek).
-func spendWeekCodexResets(ctx context.Context) {
+// waited for (waitsForWeek). An account justSpent names is left alone:
+// the expiring pass spent one of its resets in this very tick, and what
+// the vendor reads of its week afterwards may still be the reading from
+// before that spend, which would have a second card spent on it.
+func spendWeekCodexResets(ctx context.Context, justSpent []string) {
 	if leftAlone("codex") {
 		return // switched off or removed: its allowance isn't read nor a reset spent (#2226)
 	}
@@ -399,6 +410,9 @@ func spendWeekCodexResets(ctx context.Context) {
 	for _, user := range codexAccountsSignedIn() {
 		if ctx.Err() != nil {
 			return
+		}
+		if slices.ContainsFunc(justSpent, func(u string) bool { return strings.EqualFold(u, user) }) {
+			continue // the expiring pass spent one of its resets in this tick
 		}
 		if !AutoResetsWeek("codex", user) {
 			continue // kept to the one about to run out (#2078)
@@ -430,10 +444,12 @@ func KeepResetsFromRunningOut(ctx context.Context) {
 		case <-t.C:
 		}
 		c, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		SpendExpiringCodexResets(c)
+		spent := SpendExpiringCodexResets(c)
 		// after the one about to run out: it starts the windows again, so
-		// the week's own finds the week no longer used up
-		spendWeekCodexResets(c)
+		// the week's own finds the week no longer used up — and an account
+		// it spent one for is left alone, whatever the vendor reads of its
+		// week now
+		spendWeekCodexResets(c, spent)
 		cancel()
 		t.Reset(expiring.wake(time.Now()))
 	}

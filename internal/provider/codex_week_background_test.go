@@ -86,8 +86,8 @@ func TestSpendWeekCodexResets(t *testing.T) {
 			}
 			setResetWait(t, c.wait)
 			// twice: the second look finds one spent this week already
-			spendWeekCodexResets(t.Context())
-			spendWeekCodexResets(t.Context())
+			spendWeekCodexResets(t.Context(), nil)
+			spendWeekCodexResets(t.Context(), nil)
 			got := spent()
 			used := ResetsUsed("me@example.com")
 			if c.want == "" {
@@ -103,5 +103,74 @@ func TestSpendWeekCodexResets(t *testing.T) {
 				t.Fatalf("kept %v, want one for the week", used)
 			}
 		})
+	}
+}
+
+// One tick, two cards. The expiring pass spends the card about to run out,
+// and the vendor's /wham/usage still reads the week used up afterwards;
+// the week's own pass, which keeps only what it spent itself, then finds
+// the week used up again and spends a second card of the same account.
+// The week's pass leaves alone the accounts the expiring pass just spent
+// for, whatever the vendor reads of their week now.
+func TestWeekBackgroundLeavesAloneWhatExpiringJustSpent(t *testing.T) {
+	signIn(t)
+	old, oldUntil := expiring.next, expiring.until
+	expiring.next, expiring.until = map[string]time.Time{}, map[string]time.Time{}
+	t.Cleanup(func() { expiring.next, expiring.until = old, oldUntil })
+	now := time.Now()
+	var mu sync.Mutex
+	cards := map[string]time.Time{"soon": now.Add(10 * time.Minute), "far": now.Add(5 * 24 * time.Hour)}
+	var spent []string
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/backend-api/wham/usage":
+			// the old reading, however many cards were spent: the week
+			// used up and both cards counted
+			json.NewEncoder(w).Encode(map[string]any{"plan_type": "pro",
+				"rate_limit": map[string]any{
+					"primary_window":   map[string]any{"used_percent": 10, "limit_window_seconds": 18000},
+					"secondary_window": map[string]any{"used_percent": 100, "limit_window_seconds": 604800, "reset_at": now.Add(72 * time.Hour).Unix()},
+				},
+				"rate_limit_reset_credits": map[string]any{"available_count": 2}})
+		case "/backend-api/wham/rate-limit-reset-credits":
+			mu.Lock()
+			var list []any
+			for id, at := range cards {
+				list = append(list, map[string]any{"id": id, "status": "available", "expires_at": at.UTC().Format(time.RFC3339)})
+			}
+			mu.Unlock()
+			json.NewEncoder(w).Encode(map[string]any{"available_count": len(list), "credits": list})
+		case "/backend-api/wham/rate-limit-reset-credits/consume":
+			var b struct {
+				Credit string `json:"credit_id"`
+			}
+			json.NewDecoder(r.Body).Decode(&b)
+			mu.Lock()
+			spent = append(spent, b.Credit)
+			delete(cards, b.Credit) // the card list does show the spend
+			mu.Unlock()
+			json.NewEncoder(w).Encode(map[string]any{"code": "reset", "windows_reset": 2})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(fake.Close)
+	oldBase := CodexBase
+	CodexBase = fake.URL + "/backend-api/codex"
+	t.Cleanup(func() { CodexBase = oldBase })
+	// both times on, no wait for the week, no days set
+	if err := SetCodexAutoReset("me@example.com", true); err != nil {
+		t.Fatal(err)
+	}
+	setResetWait(t, 0)
+
+	// the production wiring of one tick (KeepResetsFromRunningOut)
+	spendWeekCodexResets(t.Context(), SpendExpiringCodexResets(t.Context()))
+
+	mu.Lock()
+	got := append([]string(nil), spent...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "soon" {
+		t.Fatalf("spent %v, want only the one about to run out", got)
 	}
 }
