@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -278,16 +277,13 @@ func minTime(a, b time.Time) time.Time {
 
 // SpendExpiringCodexResets goes over the Codex accounts the user lets
 // spend their resets and spends one about to run out unused (see check).
-// It says which accounts it spent one of: the week's own pass
-// (spendWeekCodexResets) leaves them alone in the same tick.
-func SpendExpiringCodexResets(ctx context.Context) []string {
+func SpendExpiringCodexResets(ctx context.Context) {
 	if leftAlone("codex") {
-		return nil // switched off or removed: its allowance isn't read nor a reset spent (#2226)
+		return // switched off or removed: its allowance isn't read nor a reset spent (#2226)
 	}
-	var spent []string
 	for _, user := range settings.Load().CodexAutoReset {
 		if ctx.Err() != nil {
-			return spent
+			return
 		}
 		if _, expiring := CodexAutoResetWhen(user); !expiring {
 			continue // kept to its week used up (#2078)
@@ -323,11 +319,7 @@ func SpendExpiringCodexResets(ctx context.Context) []string {
 		case out.Code != "":
 			log.Printf("codex reset about to run out: %s used it: %s", user, out.Text())
 		}
-		if out.Code == "reset" {
-			spent = append(spent, user)
-		}
 	}
-	return spent
 }
 
 // stillExpiring reads who's windows and resets again and says whether
@@ -363,77 +355,10 @@ func spendExpiringNow(windows []QuotaWindow, resets *ResetCredits, now time.Time
 	return credit, true
 }
 
-// codexAccountsSignedIn lists the ChatGPT accounts signed in here: the one
-// Codex itself is signed in to now and those magpie keeps, each once. An
-// account whose sign-in the vendor refused to refresh (Lapsed) is left
-// out: nothing can be read of it, nor spent.
-func codexAccountsSignedIn() []string {
-	seen := map[string]bool{}
-	var out []string
-	add := func(user string) {
-		key := strings.ToLower(strings.TrimSpace(user))
-		if key == "" || seen[key] {
-			return
-		}
-		seen[key] = true
-		out = append(out, user)
-	}
-	if live, ok := liveLogin("codex"); ok {
-		add(live.User)
-	}
-	for _, l := range Logins("codex") {
-		if l.Lapsed == "" {
-			add(l.User)
-		}
-	}
-	return out
-}
-
-// spendWeekCodexResets spends one of the resets of each signed-in Codex
-// account the user lets spend one when its week runs out, through the
-// request path's own rules (AutoUseCodexReset): for the traffic that never
-// passes the gateway — the Codex app or CLI signed in without magpie,
-// another CODEX_HOME, a cloud task, another computer — which uses the week
-// up without a request to find it used up, so nothing spent the reset
-// then. Every guard is that path's: the week used up by a fresh reading, a
-// reset held within the days set, none spent by itself in this week yet,
-// the account not kept to the one about to run out, and the week not
-// waited for (waitsForWeek). An account justSpent names is left alone:
-// the expiring pass spent one of its resets in this very tick, and what
-// the vendor reads of its week afterwards may still be the reading from
-// before that spend, which would have a second card spent on it.
-func spendWeekCodexResets(ctx context.Context, justSpent []string) {
-	if leftAlone("codex") {
-		return // switched off or removed: its allowance isn't read nor a reset spent (#2226)
-	}
-	ctx = withResetDetailsWait(ctx, expiringResetDetailsWait)
-	for _, user := range codexAccountsSignedIn() {
-		if ctx.Err() != nil {
-			return
-		}
-		if slices.ContainsFunc(justSpent, func(u string) bool { return strings.EqualFold(u, user) }) {
-			continue // the expiring pass spent one of its resets in this tick
-		}
-		if !AutoResetsWeek("codex", user) {
-			continue // kept to the one about to run out (#2078)
-		}
-		out, err := AutoUseCodexReset(ctx, user)
-		switch {
-		case err != nil:
-			log.Printf("codex reset for %s not used, its week used up: %v", user, err)
-		case out.Code == "reset":
-			log.Printf("codex reset used for %s, its week used up: %s", user, out.Text())
-		case out.Code != "":
-			log.Printf("codex reset for %s not used, its week used up: %s", user, out.Text())
-		}
-	}
-}
-
 // KeepResetsFromRunningOut spends the Codex resets about to run out unused
-// (SpendExpiringCodexResets) and, for the accounts that spend one when
-// their week runs out, the week's own (spendWeekCodexResets), three minutes
-// after it starts and then as soon as a look is due (wake: a lead's start,
-// a retry), every resetExpiryClose at most, until ctx ends.
+// (SpendExpiringCodexResets), three minutes after it starts and then as
+// soon as a look is due (wake: a lead's start, a retry), every
+// resetExpiryClose at most, until ctx ends.
 func KeepResetsFromRunningOut(ctx context.Context) {
 	t := time.NewTimer(3 * time.Minute)
 	defer t.Stop()
@@ -444,12 +369,7 @@ func KeepResetsFromRunningOut(ctx context.Context) {
 		case <-t.C:
 		}
 		c, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		spent := SpendExpiringCodexResets(c)
-		// after the one about to run out: it starts the windows again, so
-		// the week's own finds the week no longer used up — and an account
-		// it spent one for is left alone, whatever the vendor reads of its
-		// week now
-		spendWeekCodexResets(c, spent)
+		SpendExpiringCodexResets(c)
 		cancel()
 		t.Reset(expiring.wake(time.Now()))
 	}
