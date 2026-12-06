@@ -130,8 +130,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await codex.hover();
       await aligned(".lib-ag.all");
       await codex.click();
-      const allOff = page.waitForResponse((response) => response.url().endsWith("/servers/agents") && response.request().postDataJSON().agents.length === 0);
+      // All lit is a no-op; Off takes it from every agent
       await all.click();
+      await page.waitForTimeout(200);
+      const allOff = page.waitForResponse((response) => response.url().endsWith("/servers/agents") && response.request().postDataJSON().agents.length === 0);
+      await memory.locator(".lib-ag.off").click();
       await allOff;
       assert.deepEqual(st.sent, [{ name: "magpie-memory", agents: ["claude", "codex"] }, { name: "magpie-memory", agents: [] }]);
       await page.setViewportSize({ width: 420, height: 900 });

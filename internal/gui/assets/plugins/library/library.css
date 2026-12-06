@@ -396,6 +396,20 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 /* All, ahead of a picker's chips (#1531): a word, set a little apart */
 .lib-agents > .lib-ag.all { padding: 0 8px; margin-right: 4px; font-weight: calc(500 + var(--ui-shift, 0)); }
 .lib-agents > .lib-ag.all.on { color: var(--fg); }
+/* Off | Manual | All: one pill of three segments, the borders between them
+   collapsed into one line. The active segment is raised over its neighbours
+   so its own border reads whole. Nothing here moves on hover: the segments
+   are not cards in the hand and never slide with it. */
+.lib-ag.mode { width: auto; min-width: 0; padding: 0 6px; justify-content: center; font-size: 11px; font-weight: calc(500 + var(--ui-shift, 0)); color: var(--muted); background: var(--pill); border-color: var(--line-2); border-radius: 0; margin-left: 0; }
+.lib-ag.mode + .lib-ag.mode { margin-left: -1px; }
+.lib-ag.mode.off { border-radius: 7px 0 0 7px; }
+.lib-ag.mode.all { border-radius: 0 7px 7px 0; margin-right: 6px; }
+.lib-ag.mode.on { background: var(--card); color: var(--fg); border-color: var(--line); z-index: 1; box-shadow: 0 1px 2px rgba(0, 0, 0, .07); }
+/* not disabled: WebKit shows a disabled button no tooltip, and its click
+   says nothing — an empty Manual says how to pick a set instead */
+.lib-ag.mode.manual[aria-disabled="true"] { opacity: .48; cursor: default; }
+.editor .lib-agents .lib-ag.mode.all { margin-right: 4px; }
+.editor .lib-agents .lib-ag.mode.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--fg) 30%, transparent); }
 
 /* in a list row they sit stacked like a hand of cards, on one line, and fan
    out when the pointer or focus comes to them */
@@ -449,6 +463,19 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-row > .lib-agents .lib-ag.all { width: auto; padding: 0 7px; margin-right: 6px; justify-content: center; font-size: 11px; font-weight: calc(500 + var(--ui-shift, 0)); color: var(--muted); }
 .lib-row > .lib-agents .lib-ag.all.on { color: var(--fg); }
 .lib-row > .lib-agents .lib-ag.all + .lib-ag { margin-left: 0; }
+/* the segments in a row: as wide as their words, never fanned or slid, and
+   the ring that cuts each card out of the one under it left off them */
+.lib-row > .lib-agents .lib-ag.mode { width: auto; min-width: 0; padding: 0 6px; margin-left: 0; justify-content: center; font-size: 11px; color: var(--muted); background: var(--pill); border-color: var(--line-2); border-radius: 0; outline: none; translate: none; }
+.lib-row > .lib-agents .lib-ag.mode + .lib-ag.mode { margin-left: -1px; }
+.lib-row > .lib-agents .lib-ag.mode.off { border-radius: 7px 0 0 7px; }
+.lib-row > .lib-agents .lib-ag.mode.all { border-radius: 0 7px 7px 0; margin-right: 6px; }
+.lib-row > .lib-agents .lib-ag.mode.on, .lib-row > .lib-agents:hover .lib-ag.mode.on, .lib-row > .lib-agents:focus-within .lib-ag.mode.on { background: var(--card); color: var(--fg); border-color: var(--line); z-index: 1; box-shadow: 0 1px 2px rgba(0, 0, 0, .07); }
+.lib-row > .lib-agents .lib-ag.mode:not(.on):hover { background: var(--pill); color: var(--fg-2); }
+.lib-row > .lib-agents .lib-ag.mode.manual[aria-disabled="true"] { opacity: .48; cursor: default; }
+.lib-row > .lib-agents .lib-ag.mode:active { transform: none; }
+/* the ring the row's cards cut each other out with is off these, but the
+   keyboard's own ring is not: which of the three has the focus must show */
+.lib-row > .lib-agents .lib-ag.mode:focus-visible, .lib-ag.mode:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; z-index: 2; }
 /* +n: the agents not chosen on the Agents page, after the hand, not in it */
 .lib-agents > .lib-ag.more { justify-content: center; padding: 0 8px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .lib-row > .lib-agents .lib-ag.more { width: auto; min-width: 24px; padding: 0 5px; margin-left: 3px; justify-content: center; }
@@ -613,6 +640,19 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
   .lib-skillfile .bar { flex-wrap: wrap; }
   .lib-skillfile .bar .lib-reaches { flex-basis: 100%; }
   .lib-agents { max-width: 100%; }
+  /* the three words on a phone: tighter, so the hand keeps its room beside
+     the row's name while the window is being narrowed */
+  .lib-row > .lib-agents .lib-ag.mode { padding: 0 4px; }
+  .lib-row > .lib-agents .lib-ag.mode.all { margin-right: 4px; }
+  /* On a phone the hand stays on one line and its chips are never closed up
+     past the point where a click at a chip's centre lands on the next one
+     (handGap): a hand squeezed into two lines put its last chips under a
+     skills row's fixed height, where nothing can reach them. */
+  .lib-row > .lib-agents, .lib-groups .lib-row > .lib-agents, #view-library .lib-groups .lib-row > .lib-agents { flex-wrap: nowrap; flex-shrink: 0; max-width: 100%; min-width: 0; }
+  /* and the name gives way as far as the hand needs, so the hand never runs
+     back over the row's own buttons: 32% of a phone's row is more than the
+     three words and the chips leave it */
+  .lib-row.with-agents > .who { min-width: min(140px, 15%); }
 }
 
 /* a list's heading: its label, and a quiet line of what it does */
@@ -970,12 +1010,20 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
    and the room makes up the difference. */
 .lib-groups .lib-row > .who { flex-basis: 0; }
 .lib-groups .lib-row > .lib-agents { flex-shrink: 1; min-width: 0; }
-.lib-groups .lib-row > .lib-agents > .lib-ag.all { order: -1; }
+.lib-groups .lib-row > .lib-agents > .lib-ag.mode { order: -1; }
+.lib-groups .lib-row > .lib-agents > .lib-ag.off { order: -3; }
+.lib-groups .lib-row > .lib-agents > .lib-ag.manual { order: -2; }
 .lib-groups .lib-row > .lib-agents::before {
   content: ""; flex: 0 1 auto; min-width: 0;
   width: max(0px, calc((var(--lib-hand-cols, 0) - var(--lib-agent-count, 0)) * (24px + var(--lib-fan))));
 }
 .lib-groups .lib-row > .lib-agents > .lib-ag.more { width: 24px; padding: 0; }
+/* the skills' list keeps its names' room: the segments are a little tighter
+   here, three words in the column the one All had, and the hand fanned a
+   little wider so a row's name keeps its least (skill-rows-align) */
+.lib-groups .lib-row > .lib-agents > .lib-ag.mode { padding: 0 3px; }
+.lib-groups .lib-row > .lib-agents > .lib-ag.mode.all { margin-right: 4px; }
+.lib-groups .lib-row > .lib-agents { --lib-stack: clamp(-19px, var(--lib-gap, -4px), -4px); }
 .lib-groups .lib-row > .lib-agents:has(> .lib-ag.more)::before {
   width: max(0px, calc(var(--lib-fan) - 3px + (var(--lib-hand-cols, 0) - var(--lib-agent-count, 0)) * (24px + var(--lib-fan))));
 }

@@ -1,9 +1,10 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
 // #1531 (liuweifeng: 安装技能时默认选择所有 Agent，只想给一个需要逐个关掉):
 // the agents a skill is installed for start all lit, and one agent alone
-// was a click on each of the others. The picker now has the All chip the
-// library's rows have: lit while every agent is, a click takes them all off,
-// another puts them all back, and the install sends only what is lit. The
+// was a click on each of the others. The picker now has the Off | Manual |
+// All the library's rows have: All lit while every agent is (a click on it
+// then does nothing), Off takes them all off, Manual puts back the set
+// picked by hand, and the install sends only what is lit. The
 // MCP server editor's picker has it too. Every language, 1100px and 420px,
 // nothing scrolls and nothing runs past the page's side. No backend: the
 // API is faked here.
@@ -101,7 +102,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.deepEqual(await lit(foot), AGENTS);
           const before = await scrolled(page);
           await all.click();
-          assert.deepEqual(await lit(foot), [], "All takes every agent off");
+          assert.deepEqual(await lit(foot), AGENTS, "All lit again does nothing");
+          await foot.locator(".lib-ag.off").click();
+          assert.deepEqual(await lit(foot), [], "Off takes every agent off");
           assert.equal(await all.getAttribute("aria-pressed"), "false");
           await foot.locator('.lib-ag[data-agent="codex"]').click();
           assert.deepEqual(await lit(foot), ["codex"]);
@@ -125,9 +128,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await src.fill(probe.source);
       await src.press("Enter");
       const foot = page.locator("#view-library .lib-probefoot");
-      await foot.locator(".lib-ag.all").click();
+      await foot.locator(".lib-ag.off").click();
       await foot.locator('.lib-ag[data-agent="zcode"]').click();
       assert.equal(await foot.locator(".lib-ag.all").getAttribute("aria-pressed"), "false");
+      await foot.locator(".lib-ag.all").click();
+      assert.deepEqual(await lit(foot), AGENTS);
+      // Manual puts back the one picked by hand, even from All
+      await foot.locator(".lib-ag.manual").click();
+      assert.deepEqual(await lit(foot), ["zcode"]);
       await foot.locator(".lib-ag.all").click();
       assert.deepEqual(await lit(foot), AGENTS);
       await foot.locator("button.primary").click();
@@ -146,14 +154,44 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal((await all.textContent()).trim(), "全部");
         assert.deepEqual(await lit(box), AGENTS);
         await all.click();
+        assert.deepEqual(await lit(box), AGENTS, "All lit again does nothing");
+        await box.locator(".lib-ag.off").click();
         assert.deepEqual(await lit(box), []);
         await box.locator('.lib-ag[data-agent="pi"]').click();
         assert.deepEqual(await lit(box), ["pi"]);
+        await box.locator(".lib-ag.off").click();
+        await box.locator(".lib-ag.manual").click();
+        assert.deepEqual(await lit(box), ["pi"], "Manual puts back the one picked by hand");
         assert.ok(await pastSide(page) <= 0, "nothing runs past the page's side");
         await ctx.close();
       });
     }
 
+    // a picker's set goes with it when it closes: nothing of a closed picker
+    // is kept, and a bounded map holds what is still open
+    await t.test("a closed picker's set is not kept for the next one", async () => {
+      const { ctx, page } = await open("en", 1100, "skills");
+      const src = page.locator('#view-library input[data-lib="source"]');
+      const foot = page.locator("#view-library .lib-probefoot");
+      await src.fill(probe.source);
+      await src.press("Enter");
+      await foot.locator(".lib-ag.all").waitFor();
+      await foot.locator(".lib-ag.off").click();
+      await foot.locator(".lib-ag.off.on").waitFor();
+      await foot.locator('.lib-ag[data-agent="zcode"]').click();
+      assert.equal(await foot.locator(".lib-ag.manual").getAttribute("aria-disabled"), null, "the set picked by hand is kept while the picker is open");
+      await foot.locator("button", { hasText: /^Cancel$/ }).click();
+      await foot.waitFor({ state: "detached" });
+      // opened again, nothing is remembered from the one before
+      await src.fill(probe.source);
+      await src.press("Enter");
+      await foot.locator(".lib-ag.all").waitFor();
+      assert.equal(await foot.locator(".lib-ag.manual").getAttribute("aria-disabled"), "true", "a closed picker's set came back in the next one");
+      await ctx.close();
+    });
+
     assert.deepEqual(errors, []);
   });
 }
+
+

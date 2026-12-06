@@ -71,7 +71,7 @@ function server(lang, st, posts) {
 }
 
 const view = "#view-library";
-const chipsOf = (page, box) => page.locator(box).first().evaluate((b) => [...b.children].map((c) => c.dataset.agent || c.dataset.members || (c.dataset.more ? "+" + c.dataset.more : c.dataset.all ? "all" : "?")));
+const chipsOf = (page, box) => page.locator(box).first().evaluate((b) => [...b.children].map((c) => c.dataset.agent || c.dataset.members || (c.dataset.more ? "+" + c.dataset.more : c.dataset.mode || "?")));
 const litOf = (page, box) => page.locator(box).first().evaluate((b) => [...b.querySelectorAll(".lib-ag[data-agent].on")].map((c) => c.dataset.agent));
 const rowChips = (name) => `${view} .lib-server:has(.lib-health[data-server="${name}"]) > .lib-agents`;
 
@@ -142,8 +142,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await page.locator(rowChips("files")).waitFor();
 
           // the chosen two, and Windsurf, which has a server, on both rows
-          assert.deepEqual(await chipsOf(page, rowChips("files")), ["all", "claude", "codex", "windsurf", "+3"]);
-          assert.deepEqual(await chipsOf(page, rowChips("web")), ["all", "claude", "codex", "windsurf", "+3"]);
+          assert.deepEqual(await chipsOf(page, rowChips("files")), ["off", "manual", "all", "claude", "codex", "windsurf", "+3"]);
+          assert.deepEqual(await chipsOf(page, rowChips("web")), ["off", "manual", "all", "claude", "codex", "windsurf", "+3"]);
           const more = page.locator(`${rowChips("files")} > .lib-ag.more`);
           assert.equal(await more.textContent(), "+3");
           assert.equal(await more.getAttribute("title"), say(lang, "Show {n} more", { n: 3 }));
@@ -154,18 +154,19 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
           // +3 opens them, the focus on the first it opened
           await more.click();
-          assert.deepEqual(await chipsOf(page, rowChips("files")), ["all", ...IDS]);
+          assert.deepEqual(await chipsOf(page, rowChips("files")), ["off", "manual", "all", ...IDS]);
           assert.deepEqual(await litOf(page, rowChips("files")), ["claude"]);
           assert.equal(await page.evaluate(() => document.activeElement?.dataset.agent), "cursor");
           // the other row stays as it was
-          assert.deepEqual(await chipsOf(page, rowChips("web")), ["all", "claude", "codex", "windsurf", "+3"]);
+          assert.deepEqual(await chipsOf(page, rowChips("web")), ["off", "manual", "all", "claude", "codex", "windsurf", "+3"]);
 
           // one of them given it: written, and the row stays open
+          await page.locator(`${rowChips("files")} > .lib-ag[data-agent="gemini"]`).hover();
           await page.locator(`${rowChips("files")} > .lib-ag[data-agent="gemini"]`).click();
           for (let i = 0; i < 100 && !posts.length; i++) await page.waitForTimeout(20);
           assert.deepEqual(posts[0], { name: "files", agents: ["claude", "gemini"] });
           await page.waitForTimeout(300);
-          assert.deepEqual(await chipsOf(page, rowChips("files")), ["all", ...IDS]);
+          assert.deepEqual(await chipsOf(page, rowChips("files")), ["off", "manual", "all", ...IDS]);
           assert.deepEqual(await litOf(page, rowChips("files")), ["claude", "gemini"]);
 
           // a new server starts with the chosen agents; its sheet shows
@@ -174,10 +175,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await page.locator(`${view} .after-list button`).first().click();
           const pick = "#modal .lib-agents";
           await page.locator(pick).first().waitFor();
-          assert.deepEqual(await chipsOf(page, pick), ["all", "claude", "codex", "windsurf", "gemini", "+2"]);
+          assert.deepEqual(await chipsOf(page, pick), ["off", "manual", "all", "claude", "codex", "windsurf", "gemini", "+2"]);
           assert.deepEqual(await litOf(page, pick), ["claude", "codex"]);
           await page.locator(`${pick} > .lib-ag.more`).click();
-          assert.deepEqual((await chipsOf(page, pick)).filter((x) => x !== "all"), IDS);
+          assert.deepEqual((await chipsOf(page, pick)).filter((x) => !["off", "manual", "all"].includes(x)), IDS);
           assert.deepEqual(await litOf(page, pick), ["claude", "codex"]);
 
           // nothing runs off a narrow window
@@ -242,3 +243,5 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.deepEqual(errors, []);
   });
 }
+
+

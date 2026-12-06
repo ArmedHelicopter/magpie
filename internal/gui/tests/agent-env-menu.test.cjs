@@ -123,7 +123,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal(await page.locator("#view-library").isHidden(), false, "the Library isn't shown");
           const on = await page.locator("#view-library .lib-tabs .opt.on").textContent();
           assert.ok(on.startsWith(w("Environment variables")), `the tab shown is ${on}`);
-          const picked = await ed.locator(".lib-ag.on").evaluateAll((cs) => cs.map((c) => c.dataset.agent));
+          // the agents picked: the Off | Manual | All segments carry .lib-ag
+          // too, and have no agent of their own
+          const picked = await ed.locator(".lib-ag[data-agent].on").evaluateAll((cs) => cs.map((c) => c.dataset.agent));
           assert.deepEqual(picked, ["codex"]);
           assert.deepEqual(await sideways(page), []);
 

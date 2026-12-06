@@ -93,11 +93,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await chip.locator(".cnt").textContent(), "2");
         assert(await chip.evaluate((c) => c.classList.contains("some")));
 
-        // a row's chips are one hand: each the same step from the last
+        // a row's chips are one hand: each the same step from the last. The
+        // Off | Manual | All segments ahead of them are not chips of the hand
         for (const box of [strip, row]) {
           await page.mouse.move(2, 2);
           await page.waitForTimeout(400);
-          const lefts = await box.locator(".lib-ag:not(.all)").evaluateAll((cs) => cs.map((c) => c.getBoundingClientRect().left));
+          const lefts = await box.locator(".lib-ag[data-agent], .lib-ag[data-members]").evaluateAll((cs) => cs.map((c) => c.getBoundingClientRect().left));
           const steps = lefts.slice(1).map((x, i) => Math.round((x - lefts[i]) * 2) / 2);
           assert(steps.length >= 2);
           assert(steps.every((d) => Math.abs(d - steps[0]) <= 0.5), "chips are out of line: " + steps);

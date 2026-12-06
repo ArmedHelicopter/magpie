@@ -160,8 +160,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await click(page, r.locator('.lib-ag[data-agent="pi"]'));
         await page.waitForFunction(() => document.querySelector("#status")?.textContent);
         assert.deepEqual(posts.map((p) => [...p.agents].sort()), [["claude", "pi"]]);
-        // All takes it from the agents it can, and leaves the two lit
+        // All is already lit (Pi and the two that have it anyway): a click
+        // on it does nothing. Off takes it from the agents it can, and
+        // leaves the two lit
         await click(page, r.locator(".lib-ag.all"));
+        await page.waitForTimeout(250);
+        assert.equal(posts.length, 1, "All lit again sends nothing");
+        await click(page, r.locator(".lib-ag.off"));
         await page.waitForFunction((n) => n === 2, posts.length).catch(() => {});
         await page.waitForTimeout(300);
         assert.equal(posts.length, 2);

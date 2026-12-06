@@ -82,9 +82,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const hints = await sheet.locator(".mk-hint").allTextContents();
           assert(hints.map((h) => h.trim()).includes(tr(lang, HINT)), hints.join(" | "));
           assert(!hints.some((h) => h.includes(tr(lang, IMAGES))), "not the image servers' hint");
-          // opt in: no agent is ticked until it is picked
-          assert.equal(await sheet.locator(".lib-ag").count() >= 2, true, "the agents to pick from");
-          assert.equal(await sheet.locator(".lib-ag.on").count(), 0, "no agent ticked");
+          // opt in: no agent is ticked until it is picked. The Off | Manual |
+          // All segments carry .lib-ag too, so the agents are the chips
+          assert.equal(await sheet.locator(".lib-ag[data-agent], .lib-ag[data-members]").count() >= 2, true, "the agents to pick from");
+          assert.equal(await sheet.locator(".lib-ag[data-agent].on, .lib-ag[data-members].on").count(), 0, "no agent ticked");
           assert.equal(await wide(page), 0);
           if (lang !== "en") assert.ok(I18N[lang]?.[HINT], `${lang} has the hint`);
           assert.deepEqual(errors, []);
