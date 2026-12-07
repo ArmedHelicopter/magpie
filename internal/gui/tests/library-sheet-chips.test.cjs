@@ -65,12 +65,12 @@ function server(lang) {
 
 const view = "#view-library";
 const sheetChips = "#modal .lib-agents";
-const chipsOf = (page) => page.locator(sheetChips).first().evaluate((b) => [...b.children].map((c) => c.dataset.agent || c.dataset.members || (c.dataset.more ? "+" + c.dataset.more : c.dataset.all ? "all" : "?")));
+const chipsOf = (page) => page.locator(sheetChips).first().evaluate((b) => [...b.children].map((c) => c.dataset.agent || c.dataset.members || (c.dataset.more ? "+" + c.dataset.more : c.dataset.mode || "?")));
 const litOf = (page) => page.locator(sheetChips).first().evaluate((b) => [...b.querySelectorAll(".lib-ag[data-agent].on")].map((c) => c.dataset.agent));
-// the hand every row of the list has: All, the one chosen, the two the
-// list's items are on for, +3
-const HAND = ["all", "claude", "codex", "windsurf", "+3"];
-const OPEN = ["all", ...IDS];
+// the hand every row of the list has: Off | Manual | All, the one chosen,
+// the two the list's items are on for, +3
+const HAND = ["off", "manual", "all", "claude", "codex", "windsurf", "+3"];
+const OPEN = ["off", "manual", "all", ...IDS];
 
 async function open(browser, lang, width, tab, errors) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce" });

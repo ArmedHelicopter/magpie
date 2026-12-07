@@ -71,12 +71,12 @@ function server(lang, st, posts) {
 }
 
 const view = "#view-library";
-const chipsOf = (page, box) => page.locator(box).first().evaluate((b) => [...b.children].map((c) => c.dataset.agent || c.dataset.members || (c.dataset.more ? "+" + c.dataset.more : c.dataset.all ? "all" : "?")));
+const chipsOf = (page, box) => page.locator(box).first().evaluate((b) => [...b.children].map((c) => c.dataset.agent || c.dataset.members || (c.dataset.more ? "+" + c.dataset.more : c.dataset.mode || "?")));
 const litOf = (page, box) => page.locator(box).first().evaluate((b) => [...b.querySelectorAll(".lib-ag[data-agent].on")].map((c) => c.dataset.agent));
 const onList = `${view} .lib-list:not(.lib-offlist):not(.lib-hublist)`;
 const rowChips = (name, list = `${view} .lib-list`) => `${list} > .lib-server[data-server="${name}"] > .lib-agents`;
 const headChips = (title) => `${view} .lib-grouphead:has(.name:text-is("${title}")) > .lib-agents`;
-const HAND = ["all", "claude", "codex", "windsurf", "+3"];
+const HAND = ["off", "manual", "all", "claude", "codex", "windsurf", "+3"];
 
 async function open(browser, lang, width, tab, st, posts, errors) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
@@ -118,7 +118,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const { ctx, page } = await open(browser, lang, width, "mcp", st, posts, errors);
           await page.locator(rowChips("dbx", `${view} .lib-offlist`)).waitFor();
 
-          // every row the same hand: All, the chosen two, Windsurf, +3
+          // every row the same hand: Off | Manual | All, the chosen two, Windsurf, +3
           for (const name of ["web", "files"]) assert.deepEqual(await chipsOf(page, rowChips(name, onList)), HAND, name);
           for (const name of ["dbx", "lceda"]) {
             assert.deepEqual(await chipsOf(page, rowChips(name, `${view} .lib-offlist`)), HAND, name);
