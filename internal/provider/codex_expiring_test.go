@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -352,6 +353,155 @@ func TestExpiringSpendKeptToTheCreditChecked(t *testing.T) {
 	if consumed.Load() != 1 || spentID != "soon" {
 		t.Fatalf("spent %d (%q), want the one that runs out first", consumed.Load(), spentID)
 	}
+}
+
+// The vendor still counts and lists expired cards. If A expires after
+// the checks, the final read must leave both the expired D and the live B alone.
+func TestExpiringSpendSkipsReplacementAfterExpiry(t *testing.T) {
+	signIn(t)
+	oldNext, oldUntil, oldPass := expiring.next, expiring.until, expiring.pass
+	expiring.next, expiring.until, expiring.pass = map[string]time.Time{}, map[string]time.Time{}, nil
+	t.Cleanup(func() { expiring.next, expiring.until, expiring.pass = oldNext, oldUntil, oldPass })
+	if err := SetCodexAutoResetCase("me@example.com", ResetCaseExpiring, true); err != nil {
+		t.Fatal(err)
+	}
+	oldBase, oldTransport := CodexBase, http.DefaultClient.Transport
+	CodexBase = "https://codex-reset.example/backend-api/codex"
+	t.Cleanup(func() { CodexBase, http.DefaultClient.Transport = oldBase, oldTransport })
+
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC()
+		soon := now.Add(3 * time.Second)
+		expired := now.Add(-time.Hour).Format(time.RFC3339)
+		expiresSoon := soon.Format(time.RFC3339)
+		later := now.Add(30 * 24 * time.Hour).Format(time.RFC3339)
+		reads := 0
+		var spent []string
+		http.DefaultClient.Transport = upstreamRT(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			switch r.URL.Path {
+			case "/backend-api/wham/usage":
+				json.NewEncoder(w).Encode(map[string]any{"plan_type": "pro",
+					"rate_limit": map[string]any{
+						"secondary_window": map[string]any{"used_percent": 43, "limit_window_seconds": 604800, "reset_at": now.Add(72 * time.Hour).Unix()}},
+					"rate_limit_reset_credits": map[string]any{"available_count": 3}})
+			case "/backend-api/wham/rate-limit-reset-credits":
+				reads++
+				if reads == 3 {
+					// Advance the test clock only after the read under the lock.
+					time.Sleep(time.Until(soon))
+				}
+				json.NewEncoder(w).Encode(codexResetCreditsWire{AvailableCount: 3, Credits: []codexResetCreditsWireCredit{
+					{ID: "D", Status: "available", ExpiresAt: &expired},
+					{ID: "A", Status: "available", ExpiresAt: &expiresSoon},
+					{ID: "B", Status: "available", ExpiresAt: &later},
+				}})
+			case "/backend-api/wham/rate-limit-reset-credits/consume":
+				var body struct {
+					Credit string `json:"credit_id"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					return nil, err
+				}
+				spent = append(spent, body.Credit)
+				json.NewEncoder(w).Encode(ResetOutcome{Code: "no_credit"})
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+				w.WriteHeader(http.StatusNotFound)
+			}
+			return w.Result(), nil
+		})
+
+		SpendExpiringCodexResets(t.Context())
+		if reads != 3 {
+			t.Fatalf("read the cards %d times, want the initial, under-lock and consume reads", reads)
+		}
+		if len(spent) != 0 {
+			t.Fatalf("submitted consume for %q after A expired, want no consume request", spent)
+		}
+	})
+}
+
+func TestExpiringSpendSkipsReplacementUnderLock(t *testing.T) {
+	now := time.Now().UTC()
+	soon := now.Add(10 * time.Minute).Format(time.RFC3339)
+	later := now.Add(20 * time.Minute).Format(time.RFC3339)
+	a := codexResetCreditsWireCredit{ID: "A", Status: "available", ExpiresAt: &soon}
+	b := codexResetCreditsWireCredit{ID: "B", Status: "available", ExpiresAt: &later}
+	// B is also due and stays on the list for the consume read if one is made.
+	reads, spent := expiringSpendWithCardLists(t, []codexResetCreditsWireCredit{a, b}, []codexResetCreditsWireCredit{b})
+	if len(spent) != 0 {
+		t.Fatalf("submitted consume for %q after A disappeared under the lock, want no consume request", spent)
+	}
+	if reads != 2 {
+		t.Fatalf("read the cards %d times, want the initial and under-lock reads", reads)
+	}
+}
+
+func TestExpiringSpendBreaksEqualExpiryTiesByID(t *testing.T) {
+	soon := time.Now().Add(20 * time.Minute).UTC().Format(time.RFC3339)
+	a := codexResetCreditsWireCredit{ID: "A", Status: "available", ExpiresAt: &soon}
+	b := codexResetCreditsWireCredit{ID: "B", Status: "available", ExpiresAt: &soon}
+	for _, first := range [][]codexResetCreditsWireCredit{{a, b}, {b, a}} {
+		t.Run(first[0].ID+"_listed_first", func(t *testing.T) {
+			rechecks := []codexResetCreditsWireCredit{first[1], first[0]}
+			reads, spent := expiringSpendWithCardLists(t, first, rechecks)
+			if len(spent) != 1 || spent[0] != "A" {
+				t.Fatalf("submitted consume for %q, want exactly one for A", spent)
+			}
+			if reads != 3 {
+				t.Fatalf("read the cards %d times, want the initial, under-lock and consume reads", reads)
+			}
+		})
+	}
+}
+
+func expiringSpendWithCardLists(t *testing.T, initial, rechecks []codexResetCreditsWireCredit) (reads int, spent []string) {
+	t.Helper()
+	signIn(t)
+	oldNext, oldUntil, oldPass := expiring.next, expiring.until, expiring.pass
+	expiring.next, expiring.until, expiring.pass = map[string]time.Time{}, map[string]time.Time{}, nil
+	t.Cleanup(func() { expiring.next, expiring.until, expiring.pass = oldNext, oldUntil, oldPass })
+	if err := SetCodexAutoResetCase("me@example.com", ResetCaseExpiring, true); err != nil {
+		t.Fatal(err)
+	}
+	oldBase, oldTransport := CodexBase, http.DefaultClient.Transport
+	CodexBase = "https://codex-reset.example/backend-api/codex"
+	t.Cleanup(func() { CodexBase, http.DefaultClient.Transport = oldBase, oldTransport })
+
+	http.DefaultClient.Transport = upstreamRT(func(r *http.Request) (*http.Response, error) {
+		cards := initial
+		if reads > 0 {
+			cards = rechecks
+		}
+		w := httptest.NewRecorder()
+		switch r.URL.Path {
+		case "/backend-api/wham/usage":
+			json.NewEncoder(w).Encode(map[string]any{"plan_type": "pro",
+				"rate_limit": map[string]any{
+					"secondary_window": map[string]any{"used_percent": 43, "limit_window_seconds": 604800, "reset_at": time.Now().Add(72 * time.Hour).Unix()}},
+				"rate_limit_reset_credits": map[string]any{"available_count": len(cards)}})
+		case "/backend-api/wham/rate-limit-reset-credits":
+			reads++
+			json.NewEncoder(w).Encode(codexResetCreditsWire{AvailableCount: len(cards), Credits: cards})
+		case "/backend-api/wham/rate-limit-reset-credits/consume":
+			var body struct {
+				Credit string `json:"credit_id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				return nil, err
+			}
+			spent = append(spent, body.Credit)
+			json.NewEncoder(w).Encode(ResetOutcome{Code: "reset", Windows: 2})
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return w.Result(), nil
+	})
+
+	SpendExpiringCodexResets(t.Context())
+	return reads, spent
 }
 
 // #2226 (JasonBuildAI): a Codex switched off or removed from magpie is
